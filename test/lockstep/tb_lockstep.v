@@ -24,6 +24,8 @@ module tb_lockstep;
     fo = $fopen(out_file, "w");
     repeat (3) @(posedge clk);
     #1 rst_n = 1'b1;
+    repeat (2) @(posedge clk);      // internal reset releases 2 clocks later (synchroniser)
+    #1;
     for (k = 0; k < n; k = k + 1) begin
       ui_in  = stim[k][7:0];
       uio_in = stim[k][15:8];

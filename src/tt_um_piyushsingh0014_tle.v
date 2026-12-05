@@ -25,14 +25,24 @@ module tt_um_piyushsingh0014_tle (
     input  wire       rst_n
 );
 
+  // ------------------------------------------------------------------ reset
+  // Asynchronous assert, synchronous release. Every flip-flop uses the asynchronous reset pin
+  // that all IHP flip-flops have, so no flop needs a tie cell and no reset gate sits in
+  // front of D. Internal reset releases two clocks after rst_n rises.
+  reg [1:0] rst_sync;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) rst_sync <= 2'b00;
+    else        rst_sync <= {rst_sync[0], 1'b1};
+  wire rst_ni = rst_sync[1];
+
   // ------------------------------------------------------------------ input sync + filter
   reg [15:0] sync1, sync2, filt_out;
   reg [1:0]  filt_cnt [0:15];
   reg [15:0] filt_en;
   reg [1:0]  filt_n;
   integer fi;
-  always @(posedge clk) begin
-    if (!rst_n) begin
+  always @(posedge clk or negedge rst_ni) begin
+    if (!rst_ni) begin
       sync1 <= 16'd0; sync2 <= 16'd0; filt_out <= 16'd0;
       for (fi = 0; fi < 16; fi = fi + 1) filt_cnt[fi] <= 2'd0;
     end else begin
@@ -90,8 +100,8 @@ module tt_um_piyushsingh0014_tle (
   wire        is_port  = in_lanes & (lane_off == `TLE_L_TXF | lane_off == `TLE_L_RXF);
   wire [15:0] addr_inc = is_port ? bus_addr : bus_addr + 16'd1;
 
-  always @(posedge clk) begin
-    if (!rst_n) begin
+  always @(posedge clk or negedge rst_ni) begin
+    if (!rst_ni) begin
       hp_state <= HP_CMD; hp_cnt <= 6'd0; hp_sh <= 32'd0; hp_addr <= 16'd0;
       hp_isread <= 1'b0; hp_shout <= 32'd0; hp_miso <= 1'b0; hp_sck_prev <= 1'b0;
       hp_rdpop <= 1'b0;
@@ -155,8 +165,8 @@ module tt_um_piyushsingh0014_tle (
   wire [3:0] restart = (g_we && bus_addr[5:0] == `TLE_G_CTRL) ? bus_wdata[7:4] : 4'd0;
 
   integer pi;
-  always @(posedge clk) begin
-    if (!rst_n) begin
+  always @(posedge clk or negedge rst_ni) begin
+    if (!rst_ni) begin
       lane_en <= 4'd0; step_q <= 4'd0; evt <= 8'd0; irq_mask <= 8'd0;
       filt_en <= 16'd0; filt_n <= 2'd0; hgpio_out <= 16'd0; hgpio_oe <= 16'd0;
       timebase <= 24'd0;
@@ -196,7 +206,7 @@ module tt_um_piyushsingh0014_tle (
       wire sel = in_lanes & (lane_idx == gl);
       tle_lane u_lane (
           .clk       (clk),
-          .rst_n     (rst_n),
+          .rst_n     (rst_ni),
           .run       (lane_en[gl] | step_q[gl]),
           .restart   (restart[gl]),
           .cfg_we    (bus_we & sel),
@@ -274,8 +284,8 @@ module tt_um_piyushsingh0014_tle (
     uo_n[7] = hp_miso;
   end
 
-  always @(posedge clk) begin
-    if (!rst_n) begin
+  always @(posedge clk or negedge rst_ni) begin
+    if (!rst_ni) begin
       uo_q <= 8'd0; uio_q <= 8'd0; oe_q <= 8'd0;
     end else begin
       uo_q <= uo_n; uio_q <= uio_n; oe_q <= oe_n;

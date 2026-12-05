@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Synthesise TLE blocks with Yosys against the IHP CMOS5L typical library and report area.
 
+Mirrors LibreLane with SYNTH_STRATEGY "AREA 0" (src/config.json): no synthesis buffering, one
+tie cell per constant connection (hilomap). Place-and-route buffering is not included.
+
     python3 synth/area.py            # writes synth/area_report.md and synth/area.json
 """
 import json
@@ -66,6 +69,7 @@ synth -flatten -top {top}
 dfflibmap -liberty {LIB}
 techmap -map {os.path.join(HERE, 'latch_map.v')}
 abc -liberty {LIB} -D {CLOCK_PS}
+hilomap -hicell sg13cmos5l_tiehi L_HI -locell sg13cmos5l_tielo L_LO
 opt_clean -purge
 tee -o {{stat}} stat -liberty {LIB}
 """

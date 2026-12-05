@@ -45,7 +45,7 @@ module tle_lane (
   reg [31:0] c_chain, c_crcpoly, c_crcres, c_match0, c_match1;
 `include "tle_lane_fields.vh"
 
-  always @(posedge clk) begin
+  always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       c_shiftctl <= 0; c_pinctl <= 0; c_taps0 <= 0; c_taps1 <= 0; c_nco0 <= 0; c_nco1 <= 0;
       c_ncosp <= 0; c_dpll <= 0; c_chain <= 0; c_crcpoly <= 0; c_crcres <= 0;
@@ -86,9 +86,14 @@ module tle_lane (
   // Not the default until the gating has been checked through the full LibreLane flow.
   reg [23:0] imem_wd_q;
   reg [31:0] imem_row_q;
-  always @(posedge clk) begin
-    imem_wd_q  <= imem_wdata;
-    imem_row_q <= (rst_n && imem_we) ? (32'd1 << imem_waddr) : 32'd0;
+  always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      imem_wd_q  <= 24'd0;
+      imem_row_q <= 32'd0;
+    end else begin
+      imem_wd_q  <= imem_wdata;
+      imem_row_q <= imem_we ? (32'd1 << imem_waddr) : 32'd0;
+    end
   end
   wire [23:0] imem_q [0:31];
   genvar gi;
@@ -103,7 +108,7 @@ module tle_lane (
 `else
   reg [23:0] imem [0:31];
   integer ii;
-  always @(posedge clk) begin
+  always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       for (ii = 0; ii < 32; ii = ii + 1) imem[ii] <= 24'd0;
     end else if (imem_we) begin
@@ -592,15 +597,26 @@ module tle_lane (
   wire txf_push_ok = host_txf_push && (txf_after_pop < 3'd4);
 
   // ------------------------------------------------------------------ sequential
-  always @(posedge clk) begin
-    if (!rst_n || restart) begin
-      pc <= 0; delay <= 0; armed <= 0; x <= 0; y <= 0; isr <= 0; isr_cnt <= 0;
-      osr <= 0; osr_cnt <= 6'd32; lout <= 0; loe <= 0; tap_prev <= 0; phase <= 0;
-      tick_b <= 0; tick_s <= 0; tick_m <= 0; hs_armed <= 0; soft_en <= 0;
-      mismatch <= 0; stuff_err <= 0; edge_f <= 0; match_f <= 0; crc <= 0; crc_run <= 0;
-      bank <= 0; tstamp <= 0; stuff_on <= 1'b1; tx_run <= 0; tx_last <= 0; tx_level <= 0;
-      man_pending <= 0; rx_bit <= 0; rx_v <= 0; rx_run <= 0; rx_last <= 0; rx_prev <= 0;
+  // Dynamic lane state: cleared by the (asynchronous) chip reset and by a host restart.
+`define TLE_LANE_DYN_RESET \
+      pc <= 0; delay <= 0; armed <= 0; x <= 0; y <= 0; isr <= 0; isr_cnt <= 0; \
+      osr <= 0; osr_cnt <= 6'd32; lout <= 0; loe <= 0; tap_prev <= 0; phase <= 0; \
+      tick_b <= 0; tick_s <= 0; tick_m <= 0; hs_armed <= 0; soft_en <= 0; \
+      mismatch <= 0; stuff_err <= 0; edge_f <= 0; match_f <= 0; crc <= 0; crc_run <= 0; \
+      bank <= 0; tstamp <= 0; stuff_on <= 1'b1; tx_run <= 0; tx_last <= 0; tx_level <= 0; \
+      man_pending <= 0; rx_bit <= 0; rx_v <= 0; rx_run <= 0; rx_last <= 0; rx_prev <= 0; \
       txf_rd <= 0; txf_cnt <= 0; rxf_rd <= 0; rxf_cnt <= 0;
+
+  integer fk;
+  always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      `TLE_LANE_DYN_RESET
+      for (fk = 0; fk < 4; fk = fk + 1) begin
+        txf_mem[fk] <= 32'd0;
+        rxf_mem[fk] <= 32'd0;
+      end
+    end else if (restart) begin
+      `TLE_LANE_DYN_RESET
     end else begin
       // ---- FIFOs (host side works even when the lane is stopped) ----
       if (lane_txf_pop) txf_rd <= txf_rd + 2'd1;
