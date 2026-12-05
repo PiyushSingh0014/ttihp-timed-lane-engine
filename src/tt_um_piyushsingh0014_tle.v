@@ -14,6 +14,11 @@
 `default_nettype none
 `include "tle_isa.vh"
 
+// Number of lanes actually built (1-4). The register map always reserves four.
+`ifndef TLE_N_LANES
+`define TLE_N_LANES 4
+`endif
+
 module tt_um_piyushsingh0014_tle (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
@@ -203,6 +208,7 @@ module tt_um_piyushsingh0014_tle (
   genvar gl;
   generate
     for (gl = 0; gl < 4; gl = gl + 1) begin : g_lane
+     if (gl < `TLE_N_LANES) begin : g_on
       wire sel = in_lanes & (lane_idx == gl);
       tle_lane u_lane (
           .clk       (clk),
@@ -226,6 +232,15 @@ module tt_um_piyushsingh0014_tle (
           .evt_set   (lane_evt_set[gl]),
           .evt_clr   (lane_evt_clr[gl])
       );
+     end else begin : g_off
+      // lane not built: reads as zero, drives nothing
+      assign rxf_ne[gl] = 1'b0;
+      assign lane_rdata[gl] = 32'd0;
+      assign lout[gl] = 8'd0;
+      assign loe[gl] = 8'd0;
+      assign lane_evt_set[gl] = 8'd0;
+      assign lane_evt_clr[gl] = 8'd0;
+     end
     end
   endgenerate
 
