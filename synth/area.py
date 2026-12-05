@@ -35,15 +35,15 @@ TOP_SRC = [os.path.join(SRC, f) for f in ('tt_um_piyushsingh0014_tle.v', 'tle_la
 
 TARGETS = [
     # name, top, files, defines, chparams, blackboxes
-    ('lane (flop IMEM)', 'tle_lane', [os.path.join(SRC, 'tle_lane.v')], [], {}, []),
-    ('lane (latch IMEM)', 'tle_lane', [os.path.join(SRC, 'tle_lane.v')], ['TLE_LATCH_IMEM'], {}, []),
+    ('lane (flop IMEM)', 'tle_lane', [os.path.join(SRC, 'tle_lane.v')], ['TLE_FLOP_IMEM'], {}, []),
+    ('lane (latch IMEM)', 'tle_lane', [os.path.join(SRC, 'tle_lane.v')], [], {}, []),
     ('  IMEM 32x24, flops', 'blk_imem_flop', [os.path.join(HERE, 'blocks.v')], [], {}, []),
     ('  IMEM 32x24, latches', 'blk_imem_latch', [os.path.join(HERE, 'blocks.v')], [], {}, []),
     ('  FIFO 4x32 (one of two)', 'blk_fifo4x32', [os.path.join(HERE, 'blocks.v')], [], {}, []),
     ('glue: host port, regs, sync/filter, pad fabric', 'tt_um_piyushsingh0014_tle', TOP_SRC, [], {},
      ['tle_lane']),
-    ('chip Tier 1, flop IMEM', 'tt_um_piyushsingh0014_tle', TOP_SRC, [], {}, []),
-    ('chip Tier 1, latch IMEM', 'tt_um_piyushsingh0014_tle', TOP_SRC, ['TLE_LATCH_IMEM'], {}, []),
+    ('chip Tier 1, flop IMEM', 'tt_um_piyushsingh0014_tle', TOP_SRC, ['TLE_FLOP_IMEM'], {}, []),
+    ('chip Tier 1, latch IMEM', 'tt_um_piyushsingh0014_tle', TOP_SRC, [], {}, []),
     ('RV32E core candidate: PicoRV32, minimal', 'picorv32', [PICORV32], [],
      dict(ENABLE_COUNTERS=0, ENABLE_COUNTERS64=0, ENABLE_REGS_16_31=0, ENABLE_REGS_DUALPORT=0,
           LATCHED_MEM_RDATA=0, TWO_STAGE_SHIFT=0, BARREL_SHIFTER=0, TWO_CYCLE_COMPARE=0,
@@ -95,12 +95,12 @@ tee -o {{stat}} stat -liberty {LIB}
 
 
 EXPERIMENTS = [
-    ('lane latch: baseline', ['TLE_LATCH_IMEM']),
-    ('lane latch: config registers write-only', ['TLE_LATCH_IMEM', 'TLE_EXP_NO_CFG_READBACK']),
-    ('lane latch: no second NCO bank', ['TLE_LATCH_IMEM', 'TLE_EXP_NO_BANK1']),
-    ('lane latch: one match register', ['TLE_LATCH_IMEM', 'TLE_EXP_ONE_MATCH']),
-    ('lane latch: IN/OUT shift 1 bit only (shifter cost)', ['TLE_LATCH_IMEM', 'TLE_EXP_SHIFT1']),
-    ('lane latch: all three trims', ['TLE_LATCH_IMEM', 'TLE_EXP_NO_CFG_READBACK',
+    ('lane latch: baseline', []),
+    ('lane latch: config registers write-only', ['TLE_EXP_NO_CFG_READBACK']),
+    ('lane latch: no second NCO bank', ['TLE_EXP_NO_BANK1']),
+    ('lane latch: one match register', ['TLE_EXP_ONE_MATCH']),
+    ('lane latch: IN/OUT shift 1 bit only (shifter cost)', ['TLE_EXP_SHIFT1']),
+    ('lane latch: all three trims', ['TLE_EXP_NO_CFG_READBACK',
                                      'TLE_EXP_NO_BANK1', 'TLE_EXP_ONE_MATCH']),
 ]
 

@@ -182,6 +182,8 @@ synchroniser; writes work up to about clk/6.
 | `0x40 + 0x20*L` | lane `L` registers (below) |
 | `0x100 + 0x20*L + i` | lane `L` IMEM word `i` (write only) |
 
+IMEM is a latch array and is not cleared by reset: load a lane's program before enabling it.
+
 Lane registers (offsets): `0x00` SHIFTCTL, `0x01` PINCTL, `0x02`/`0x03` TAPS, `0x04`/`0x05` NCO
 banks, `0x06` NCOSP (sample points, hard-sync preset), `0x07` DPLL (SJW, window), `0x08` CHAIN,
 `0x09` CRCPOLY, `0x0A` CRCRES, `0x0B`/`0x0C` MATCH (value, mask), `0x10` TXF (write), `0x11` RXF

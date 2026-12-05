@@ -80,10 +80,12 @@ module tle_lane (
 
   // ------------------------------------------------------------------ IMEM
   wire [23:0] instr;
-`ifdef TLE_LATCH_IMEM
-  // Latch-array option (about 40% smaller per bit than flops). The write data and the
-  // one-hot row enable are registered; a row is transparent in the low phase of clk.
-  // Not the default until the gating has been checked through the full LibreLane flow.
+`ifndef TLE_FLOP_IMEM
+  // Latch array (default): about 40% smaller per bit than flip-flops, and no hold buffers.
+  // The write data and the one-hot row enable are registered; a row is transparent in the
+  // low phase of clk, so the registered row enable is stable while the latch is open.
+  // Latches have no reset: IMEM contents are undefined until the host loads a program.
+  // Define TLE_FLOP_IMEM for the flip-flop version.
   reg [23:0] imem_wd_q;
   reg [31:0] imem_row_q;
   always @(posedge clk or negedge rst_n) begin
@@ -100,7 +102,9 @@ module tle_lane (
   generate
     for (gi = 0; gi < 32; gi = gi + 1) begin : g_imem
       reg [23:0] q;
+      /* verilator lint_off LATCH */
       always @(*) if (imem_row_q[gi] & ~clk) q = imem_wd_q;
+      /* verilator lint_on LATCH */
       assign imem_q[gi] = q;
     end
   endgenerate
