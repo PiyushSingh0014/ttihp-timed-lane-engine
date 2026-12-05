@@ -16,7 +16,7 @@
 
 // Number of lanes actually built (1-4). The register map always reserves four.
 `ifndef TLE_N_LANES
-`define TLE_N_LANES 4
+`define TLE_N_LANES 3
 `endif
 
 module tt_um_piyushsingh0014_tle (
