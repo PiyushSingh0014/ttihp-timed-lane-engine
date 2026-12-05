@@ -1,0 +1,91 @@
+{
+ "core_area": 1208172.672,
+ "results": [
+  {
+   "name": "lane (flop IMEM)",
+   "area": 166679.7804,
+   "cells": 9233,
+   "flops": 1560,
+   "latches": 0,
+   "abc_delay_ps": null
+  },
+  {
+   "name": "lane (latch IMEM)",
+   "area": 142528.7178,
+   "cells": 8269,
+   "flops": 905,
+   "latches": 704,
+   "abc_delay_ps": null
+  },
+  {
+   "name": "  IMEM 32x24, flops",
+   "area": 63807.0048,
+   "cells": 3192,
+   "flops": 768,
+   "latches": 0,
+   "abc_delay_ps": null
+  },
+  {
+   "name": "  IMEM 32x24, latches",
+   "area": 33125.5008,
+   "cells": 1455,
+   "flops": 56,
+   "latches": 768,
+   "abc_delay_ps": null
+  },
+  {
+   "name": "  FIFO 4x32 (one of two)",
+   "area": 10527.111,
+   "cells": 329,
+   "flops": 135,
+   "latches": 0,
+   "abc_delay_ps": null
+  },
+  {
+   "name": "glue: host port, regs, sync/filter, pad fabric",
+   "area": 47878.3116,
+   "cells": 3178,
+   "flops": 425,
+   "latches": 0,
+   "abc_delay_ps": null
+  },
+  {
+   "name": "chip Tier 1, flop IMEM",
+   "area": 710738.658,
+   "cells": 40131,
+   "flops": 6665,
+   "latches": 0,
+   "abc_delay_ps": null
+  },
+  {
+   "name": "chip Tier 1, latch IMEM",
+   "area": 611735.0904,
+   "cells": 37323,
+   "flops": 3979,
+   "latches": 2816,
+   "abc_delay_ps": null
+  },
+  {
+   "name": "RV32E core candidate: PicoRV32, minimal",
+   "area": 88584.7158,
+   "cells": 4682,
+   "flops": 938,
+   "latches": 0,
+   "abc_delay_ps": null
+  }
+ ],
+ "sram": {
+  "RM_IHPSG13_1P_256x32": [
+   416.64,
+   118.78
+  ],
+  "RM_IHPSG13_1P_512x32": [
+   416.64,
+   191.34
+  ],
+  "RM_IHPSG13_1P_1024x32": [
+   416.64,
+   336.46
+  ]
+ }
+}

@@ -1,0 +1,432 @@
+"""Lockstep differential test: RTL vs golden model, every pad, every cycle.
+
+Each scenario runs closed-loop on the model (host SPI port at the pin level, loopbacks,
+bus models), recording the pad inputs of every cycle. The same input sequence is then
+replayed into the RTL (Icarus Verilog) and every output pad is compared on every cycle.
+Any divergence is reported with the cycle number and both values.
+"""
+
+import os
+import random
+import shutil
+import subprocess
+import tempfile
+
+import pytest
+
+from tle import isa
+from tle.asm import assemble_file, assemble_text
+from tle.model import Engine
+
+from host import SpiHost
+from refs import can_frame_bits, lsb_bits, uart_waveform, usb_crc16
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+EX = os.path.join(ROOT, 'examples')
+SRC = os.environ.get('TLE_RTL_DIR', os.path.join(ROOT, 'src'))
+TB = os.path.join(ROOT, 'test', 'lockstep', 'tb_lockstep.v')
+RTL = [os.path.join(SRC, f) for f in ('tt_um_piyushsingh0014_tle.v', 'tle_lane.v')]
+
+
+class Recorder:
+    """Wraps the model; records every cycle's inputs and outputs."""
+
+    def __init__(self):
+        self.eng = Engine()
+        self.ins, self.outs = [], []
+
+    def step(self, ui=0, uio=0):
+        o = self.eng.step(ui, uio)
+        self.ins.append((ui & 0xFF) | ((uio & 0xFF) << 8))
+        self.outs.append(o)
+        return o
+
+    def run(self, n, ui=0, uio=0):
+        """Host idle (CS_n high) while external inputs are applied."""
+        o = None
+        for _ in range(n):
+            o = self.step(ui | 0x40, uio)
+        return o
+
+
+def lane_words(fname):
+    return assemble_file(os.path.join(EX, fname))
+
+
+def boot(rec, host, *names):
+    pads = {}
+    mask = 0
+    for nm in names:
+        img = lane_words(nm)
+        host.load(img, start=False, merge_pads=pads)
+        for a, d in img['writes']:
+            if isa.G_PADCFG <= a < isa.G_PADCFG + 4:
+                pads[a] = pads.get(a, 0) | d
+        mask |= img['start_mask']
+    host.write(isa.G_CTRL, [mask | (mask << 4)])
+
+
+# ------------------------------------------------------------------ scenarios
+def sc_uart_loopback(rec, host):
+    host.loop = lambda uo, uio, oe: (uo & 1, 0)          # TX (uo0) wired to RX (ui0)
+    boot(rec, host, 'uart_tx.tla', 'uart_rx.tla')
+    host.write(isa.lane_addr(0, isa.L_TXF), [0x55, 0xA3, 0x0F])
+    uo = 0
+    for _ in range(900):
+        uo, _, _ = rec.step(0x40 | (uo & 1), 0)
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 3)
+    assert [g >> 24 for g in got] == [0x55, 0xA3, 0x0F]
+
+
+def sc_rxf_single_and_aborted_reads(rec, host):
+    """One-word reads pop exactly one RX FIFO entry, and a read aborted mid-word pops none."""
+    host.loop = lambda uo, uio, oe: (uo & 1, 0)
+    boot(rec, host, 'uart_tx.tla', 'uart_rx.tla')
+    data = [0x00, 0xFF, 0x5A, 0x81]
+    host.write(isa.lane_addr(0, isa.L_TXF), data)
+    uo = 0
+    for _ in range(900):
+        uo, _, _ = rec.step(0x40 | (uo & 1), 0)
+    addr = isa.lane_addr(1, isa.L_RXF)
+    bits = [(0x03 >> (7 - i)) & 1 for i in range(8)] + [(addr >> (15 - i)) & 1 for i in range(16)]
+    host.idle(4)
+    for b in bits + [0] * (8 + 12):                     # stop 12 bits into the first word
+        for _ in range(host.hp):
+            host._step(0, 0, b)
+        for _ in range(host.hp):
+            host._step(1, 0, b)
+    host.idle(4)
+    got = [host.read(addr, 1)[0] >> 24 for _ in data]
+    assert got == data, got
+    assert host.read(isa.lane_addr(1, isa.L_FSTAT), 1)[0] >> 4 & 7 == 0
+
+
+def sc_uart_rx_offset(rec, host):
+    host.ui_extra = 1                                   # idle-high RX line during host access
+    boot(rec, host, 'uart_rx.tla')
+    for v in uart_waveform([0x81, 0x7E], 20 * 1.02):
+        rec.step(0x40 | v, 0)
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 2)
+    assert [g >> 24 for g in got] == [0x81, 0x7E]
+
+
+def sc_spi(rec, host):
+    host.loop = lambda uo, uio, oe: (((uo >> 2) & 1) << 1, 0)   # MOSI (uo2) -> MISO (ui1)
+    boot(rec, host, 'spi_master.tla')
+    host.write(isa.lane_addr(2, isa.L_TXF), [0xA5 << 24, 0x3C << 24])
+    uo = 0
+    for _ in range(200):
+        uo, _, _ = rec.step(0x40 | (((uo >> 2) & 1) << 1), 0)
+    got = host.read(isa.lane_addr(2, isa.L_RXF), 2)
+    assert [g & 0xFF for g in got] == [0xA5, 0x3C]
+
+
+def sc_ws2812_joybus(rec, host):
+    boot(rec, host, 'ws2812.tla', 'joybus.tla')
+    host.write(isa.lane_addr(3, isa.L_TXF), [0xFF0055 << 8])
+    host.write(isa.lane_addr(0, isa.L_TXF), [0x96 << 24])
+    rec.run(2400)
+
+
+def sc_can(rec, host):
+    host.loop = lambda uo, uio, oe: (uo & 1, 0)          # bus = our TX (no other node yet)
+    boot(rec, host, 'can_tx.tla')
+    raw = can_frame_bits(0x123, [0xAB, 0xCD])
+    padded = raw + [0] * (-len(raw) % 32)
+    words = [(len(raw) - 1) << 16] + [int(''.join(map(str, padded[k:k + 32])), 2)
+                                      for k in range(0, len(padded), 32)]
+    from refs import can_wire_bits
+    ack_at = len(can_wire_bits(0x123, [0xAB, 0xCD])[0]) + 1
+    t0 = len(rec.outs)
+    host.write(isa.lane_addr(0, isa.L_TXF), words)
+
+    def sof():
+        tx = [o[0] & 1 for o in rec.outs[t0:]]
+        return next((t0 + i for i in range(1, len(tx)) if tx[i - 1] and not tx[i]), None)
+
+    def bus(uo, uio, oe):
+        s0 = sof()
+        ack = s0 is not None and ack_at * 60 <= len(rec.outs) - s0 < (ack_at + 1) * 60
+        return (uo & 1) & (0 if ack else 1), 0     # another node drives the ACK slot
+
+    host.loop = bus
+    for _ in range(60 * 75):
+        extra, _ = bus(*host.last)
+        host.last = rec.step(0x40 | extra, 0)
+    evt = host.read(isa.G_EVT, 1)[0]
+    assert evt & 0x0E == 0x04, hex(evt)               # frame sent, ACK seen, no arbitration loss
+
+
+def sc_usb(rec, host):
+    boot(rec, host, 'usb_ls_tx.tla')
+    payload = [0x01, 0xFF, 0xFF]
+    crc = usb_crc16(payload)
+    bits = lsb_bits([0x80, 0xC3] + payload + [crc & 0xFF, crc >> 8])
+    words = [len(bits) - 1] + [sum(b << i for i, b in enumerate(bits[k:k + 32]))
+                               for k in range(0, len(bits), 32)]
+    host.write(isa.lane_addr(1, isa.L_TXF), words[:4])
+    rec.run(40 * 70)
+    dm = [o[1] & 1 for o in rec.outs]
+    assert sum(1 for a, b in zip(dm, dm[1:]) if a != b) > 20
+
+
+def sc_manchester_ps2(rec, host):
+    boot(rec, host, 'manchester_tx.tla', 'ps2_rx.tla')
+    host.write(isa.lane_addr(2, isa.L_TXF), [0xC5A39F01])
+    byte = 0x1C
+    frame = [0] + [(byte >> i) & 1 for i in range(8)] + [1 - (bin(byte).count('1') & 1), 1]
+    for b in frame:
+        rec.run(20, uio=(1 << 2) | (b << 3))
+        rec.run(20, uio=(0 << 2) | (b << 3))
+    rec.run(40, uio=0x0C)
+    host.read(isa.lane_addr(3, isa.L_RXF), 1)
+
+
+def sc_dpll_soft(rec, host):
+    src = """
+.lane 1 dpll
+.tick 3000000
+.sample 50%
+.sjw 12%
+.window 49%
+.decoder nrz
+.readback
+.tap 0 ui0
+.sync_pin 0 both
+.in_shift left auto 8
+    sync soft
+loop:
+    in dec, 1
+    jmp edge, loop
+    jmp loop
+"""
+    host.load(assemble_text(src))
+    rnd = random.Random(7)
+    for k in range(120):
+        b = rnd.randint(0, 1)
+        rec.run(19 + (k % 3 == 0), ui=b)
+        if k % 40 == 39:
+            host.read(isa.lane_addr(1, isa.L_RXF), 1)
+
+
+CRC_RX_PROG = """
+.lane 2 crcrx
+.decoder nrz
+.tick 3000000
+.sample 50%
+.preset 0%
+.tap 0 ui0
+.sync_pin 0 fall
+.crc poly={poly} width={width} init={init} residue={res} src=rx
+.in_shift left
+    set x, {nbits_m1}
+    wait 1 pin 0
+    sync arm                   ; hard sync on the start-bit edge
+    wait 0 pin 0
+    sync chain                 ; drop bits decoded while idle
+    in dec, 1                  ; the start bit
+    crc init
+bit:
+    in dec, 1
+    jmp x--, bit
+    jmp crc_ok, good
+    evt set 5
+    jmp done
+good:
+    evt set 4
+done:
+    jmp done
+"""
+
+
+def sc_crc_rx(rec, host):
+    host.ui_extra = 1
+    data = [0xC3, 0x5A, 0x01, 0x02]
+    crc = usb_crc16(data)
+    bits = lsb_bits(data) + [(crc >> i) & 1 for i in range(16)]
+    host.load(assemble_text(CRC_RX_PROG.format(poly=0x8005, width=16, init='ones', res=0x800D,
+                                               nbits_m1=len(bits) - 1)))
+    rec.run(10, ui=1)
+    for b in [0] + bits:
+        rec.run(20, ui=b)
+    rec.run(30, ui=1)
+    assert host.read(isa.G_EVT, 1)[0] & 0x30 == 0x10    # CRC residue OK
+
+
+def sc_registers(rec, host):
+    """Read back every configuration register after random writes; host GPIO and IRQ pads."""
+    rnd = random.Random(3)
+    for lane in range(4):
+        vals = [rnd.getrandbits(32) for _ in range(13)]
+        host.write(isa.lane_addr(lane, 0), vals)
+        host.read(isa.lane_addr(lane, 0), 13)
+    host.write(isa.G_PADCFG, [0x05 | (0x05 << 8) | (0x46 << 16) | (0x86 << 24),
+                              0, 0x45 | (0x85 << 8), 0])
+    host.write(isa.G_HGPIO, [0x0301_0503])
+    host.write(isa.G_EVT, [0x0101])
+    rec.run(10)
+    host.write(isa.G_FILT, [0x3_00FF])
+    for k in range(60):
+        rec.run(1, ui=(k * 37) & 0x1F, uio=(k * 11) & 0xFF)
+    host.read(isa.G_ID, 7)
+
+
+STUFF_PROG = """
+.lane 0 stx
+.tick 3000000
+.encoder {code} pin 0
+.stuff {n} {mode}
+.out_shift left auto 32
+.set_pins 0 1
+.pad uo0 0
+    set sym, 1
+loop:
+    out enc, 1
+    jmp loop
+.lane 1 srx
+.tick 3000000
+.sample 50%
+.decoder {code}
+.stuff {n} {mode}
+.tap 0 ui0
+.sync_pin 0 both
+.sjw 10%
+.window 45%
+.preset 0%
+.in_shift left auto 32
+    sync soft
+    wait 1 pin 0               ; line idle (the pad is low until the transmitter starts)
+    sync arm                   ; hard sync on the first edge, soft sync after that
+    wait 0 pin 0               ; first data edge
+    sync chain                 ; start destuffing from here (like a CAN SOF)
+rx:
+    in dec, 1
+    jmp rx
+"""
+
+
+def stuff_scenario(code, n, mode):
+    def sc(rec, host):
+        host.loop = lambda uo, uio, oe: (uo & 1, 0)
+        img = assemble_text(STUFF_PROG.format(code=code, n=n, mode=mode))
+        host.load(img)
+        words = [0x0FFFFFFF, 0xF0000001, 0x7FFF8000, 0xFC0FC0FF]
+        host.write(isa.lane_addr(0, isa.L_TXF), words)
+        for _ in range(20 * 32 * 4 + 400):
+            host.last = rec.step(0x40 | (host.last[0] & 1), 0)
+        got = host.read(isa.lane_addr(1, isa.L_RXF), 4)
+        assert got == words, [hex(g) for g in got]
+    return sc
+
+
+def sc_stuff_identical5(rec, host):
+    stuff_scenario('nrz', 5, 'identical')(rec, host)
+
+
+def sc_stuff_ones6_nrzi(rec, host):
+    stuff_scenario('nrzi', 6, 'ones')(rec, host)
+
+
+SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_aborted_reads,
+                                         sc_uart_rx_offset, sc_spi,
+                                         sc_ws2812_joybus, sc_can, sc_usb, sc_manchester_ps2,
+                                         sc_dpll_soft, sc_crc_rx, sc_registers,
+                                         sc_stuff_identical5, sc_stuff_ones6_nrzi)}
+
+
+# ------------------------------------------------------------------ runner
+@pytest.fixture(scope='session')
+def rtl_sim():
+    if not shutil.which('iverilog'):
+        pytest.skip('iverilog not installed')
+    d = tempfile.mkdtemp(prefix='tle_lockstep_')
+    vvp = os.path.join(d, 'tb.vvp')
+    subprocess.run(['iverilog', '-g2012', '-o', vvp, '-I', SRC, TB] + RTL, check=True)
+    return d, vvp
+
+
+def run_rtl(rtl_sim, name, ins):
+    d, vvp = rtl_sim
+    stim = os.path.join(d, f'{name}.hex')
+    out = os.path.join(d, f'{name}.out')
+    with open(stim, 'w') as fh:
+        fh.write('\n'.join(f'{v:04x}' for v in ins) + '\n')
+    subprocess.run(['vvp', '-n', vvp, f'+STIM={stim}', f'+OUT={out}', f'+N={len(ins)}'],
+                   check=True, capture_output=True)
+    with open(out) as fh:
+        return [(int(l[0:2], 16), int(l[2:4], 16), int(l[4:6], 16)) for l in fh.read().split()]
+
+
+@pytest.mark.parametrize('name', list(SCENARIOS))
+def test_lockstep(rtl_sim, name):
+    rec = Recorder()
+    host = SpiHost(rec, half_period=6, ui_extra=0)
+    SCENARIOS[name](rec, host)
+    rtl = run_rtl(rtl_sim, name, rec.ins)
+    assert len(rtl) == len(rec.outs)
+    for cyc, (m, r) in enumerate(zip(rec.outs, rtl)):
+        if m != r:
+            ctx = [(c, rec.outs[c], rtl[c]) for c in range(max(0, cyc - 3), min(len(rtl), cyc + 3))]
+            pytest.fail(f'{name}: first mismatch at cycle {cyc}: model uo/uio/oe='
+                        f'{m[0]:02x}/{m[1]:02x}/{m[2]:02x} rtl={r[0]:02x}/{r[1]:02x}/{r[2]:02x}\n'
+                        + '\n'.join(f'  {c}: model {a} rtl {b}' for c, a, b in ctx))
+
+
+# ------------------------------------------------------------------ constrained random
+def random_scenario(seed, cycles=3000):
+    """Random instruction words, random configuration, random pad routing and random pad
+    inputs on all four lanes; host pushes TX FIFO words and pops RX FIFOs while it runs.
+    Every 24-bit word is a defined instruction (reserved encodings execute as NOP), so the
+    model and the RTL must agree on all of them."""
+    def sc(rec, host):
+        rnd = random.Random(seed)
+        for lane in range(4):
+            cfg = [rnd.getrandbits(32) for _ in range(13)]
+            # bias towards useful settings: frequent ticks, sometimes exact powers of two
+            cfg[isa.L_NCO0] = rnd.choice([1 << rnd.randint(19, 23), rnd.getrandbits(23) | 1 << 20])
+            cfg[isa.L_NCO1] = rnd.getrandbits(24)
+            chain = cfg[isa.L_CHAIN]
+            chain = (chain & ~(7 << 11)) | (rnd.choice([0, 1, 2, 3, 5, 6]) << 11)
+            cfg[isa.L_CHAIN] = chain
+            host.write(isa.lane_addr(lane, 0), cfg)
+            prog = []
+            for _ in range(32):
+                w = rnd.getrandbits(24)
+                if rnd.random() < 0.6:                    # mostly no delay, sometimes no tick
+                    w &= ~(0x1F << 13)
+                prog.append(w)
+            host.write(isa.imem_addr(lane, 0), prog)
+        host.write(isa.G_PADCFG, [rnd.getrandbits(32) for _ in range(4)])
+        host.write(isa.G_FILT, [rnd.getrandbits(18)])
+        host.write(isa.G_EVT, [rnd.getrandbits(16)])
+        host.write(isa.G_CTRL, [0xFF])
+        ui, uio = 0, 0
+        for cyc in range(cycles):
+            if rnd.random() < 0.08:
+                ui ^= 1 << rnd.randint(0, 4)
+            if rnd.random() < 0.08:
+                uio ^= 1 << rnd.randint(0, 7)
+            if cyc % 500 == 250:
+                lane = rnd.randint(0, 3)
+                host.ui_extra = ui
+                host.write(isa.lane_addr(lane, isa.L_TXF), [rnd.getrandbits(32) for _ in range(2)])
+                host.read(isa.lane_addr(rnd.randint(0, 3), isa.L_RXF), 1)
+                host.read(isa.lane_addr(lane, isa.L_PCFLAGS), 6)
+            rec.step(0x40 | ui, uio)
+    return sc
+
+
+N_RANDOM = int(os.environ.get('TLE_RANDOM_SEEDS', '12'))
+
+
+@pytest.mark.parametrize('seed', range(N_RANDOM))
+def test_lockstep_random(rtl_sim, seed):
+    rec = Recorder()
+    host = SpiHost(rec, half_period=6)
+    random_scenario(seed)(rec, host)
+    rtl = run_rtl(rtl_sim, f'random{seed}', rec.ins)
+    toggles = sum(1 for a, b in zip(rec.outs, rec.outs[1:]) if a != b)
+    assert toggles > 20, 'scenario produced too little activity to be useful'
+    for cyc, (m, r) in enumerate(zip(rec.outs, rtl)):
+        if m != r:
+            pytest.fail(f'seed {seed}: first mismatch at cycle {cyc}: model {m} rtl {r}')

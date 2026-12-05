@@ -1,0 +1,50 @@
+[
+ {
+  "name": "lane latch: baseline",
+  "area": 142527.4704,
+  "cells": 8283,
+  "flops": 905,
+  "latches": 704,
+  "abc_delay_ps": null
+ },
+ {
+  "name": "lane latch: config registers write-only",
+  "area": 140258.4498,
+  "cells": 8039,
+  "flops": 905,
+  "latches": 704,
+  "abc_delay_ps": null
+ },
+ {
+  "name": "lane latch: no second NCO bank",
+  "area": 140064.7626,
+  "cells": 8172,
+  "flops": 873,
+  "latches": 704,
+  "abc_delay_ps": null
+ },
+ {
+  "name": "lane latch: one match register",
+  "area": 139810.4442,
+  "cells": 8136,
+  "flops": 873,
+  "latches": 704,
+  "abc_delay_ps": null
+ },
+ {
+  "name": "lane latch: IN/OUT shift 1 bit only (shifter cost)",
+  "area": 130940.9388,
+  "cells": 7215,
+  "flops": 905,
+  "latches": 704,
+  "abc_delay_ps": null
+ },
+ {
+  "name": "lane latch: all three trims",
+  "area": 134430.9372,
+  "cells": 7792,
+  "flops": 841,
+  "latches": 704,
+  "abc_delay_ps": null
+ }
+]
