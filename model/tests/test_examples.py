@@ -111,7 +111,7 @@ def test_spi_master_loopback():
 def test_ws2812_timing():
     eng = boot('ws2812.tla')
     colours = [0xFF0055, 0x0F0F0F]
-    push(eng, 3, *[c << 8 for c in colours])
+    push(eng, 1, *[c << 8 for c in colours])
     wave = []
     for _ in range(80 * 50):
         uo, _, _ = eng.step()
@@ -283,7 +283,7 @@ def test_ps2_rx():
     dat += [1] * 50
     for c, d in zip(clk, dat):
         eng.step(uio_in=(c << 2) | (d << 3))
-    w = eng.poke_reg(isa.lane_addr(3, isa.L_RXF))
+    w = eng.poke_reg(isa.lane_addr(0, isa.L_RXF))
     assert (w >> 22) & 0xFF == byte
     assert (w >> 30) & 1 == parity and (w >> 21) & 1 == 0 and (w >> 31) & 1 == 1
 

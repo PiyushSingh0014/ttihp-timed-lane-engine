@@ -1,6 +1,6 @@
 ; WS2812 / NeoPixel driver: 800 kbit/s, each bit is three 417 ns slots: high, data, low.
 ; Host: write 24-bit GRB colours in bits [31:8] of each TX FIFO word.
-.lane 3 ws2812
+.lane 1 ws2812
 .tick 2400000              ; one slot per tick
 .set_pins 0 1
 .out_pins 0 1

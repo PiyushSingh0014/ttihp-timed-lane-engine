@@ -76,6 +76,6 @@ class SpiHost:
 
     @staticmethod
     def _is_port(addr):
-        if isa.LANE_BASE <= addr < isa.LANE_BASE + isa.N_LANES * isa.LANE_STRIDE:
+        if isa.LANE_BASE <= addr < isa.LANE_BASE + isa.LANE_SLOTS * isa.LANE_STRIDE:
             return (addr - isa.LANE_BASE) % isa.LANE_STRIDE in (isa.L_TXF, isa.L_RXF)
         return False

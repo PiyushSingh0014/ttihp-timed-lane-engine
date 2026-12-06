@@ -7,7 +7,7 @@ document and the model disagree, the model wins and this document has a bug.
 
 ## 1. Machine overview
 
-The chip has four identical **timed lanes**. Each lane is a deterministic, single-issue state
+The chip has three identical **timed lanes**, 0 to 2. Each lane is a deterministic, single-issue state
 machine that executes one instruction per clock from a private 32-entry instruction memory.
 A lane owns:
 
@@ -22,6 +22,10 @@ A lane owns:
 | flags | | `match`, sticky `mismatch`, `stuff_err`, `edge` |
 | lane pins | 8 out + 8 dir | routed to pads by the pin fabric |
 | input taps | 8 | each selects any of 32 sources (section 6) |
+
+The register map and the encodings keep room for a fourth lane (slot 3) so that programs and
+host code do not change if a later chip builds it. On this chip slot 3 is empty: its registers
+read 0 and ignore writes, pad source 4 drives nothing, and tap sources 22-23 read 0.
 
 Eight **event flags** are shared by all lanes and the host. The **host port** (a 4-pin SPI slave)
 loads programs and configuration, moves FIFO data and reads state.
@@ -147,14 +151,16 @@ returns the register XORed with all-ones if `crc_xor_ones`. Covers parity (`x+1`
   `clamp(e, -sjw, +sjw)` if `|e| <= window`. `sjw` and `window` are in 1/256 of a bit. This is
   CAN's resynchronisation jump width, and with a window it tracks Manchester or NRZI data.
 - **Taps:** each of the 8 taps selects one of 32 sources: `ui_in[0..7]` (0-7), `uio_in[0..7]`
-  (8-15), lane `k` pin `j` (16 + 2k + j, for lane chaining), event flag `i` (24 + i).
+  (8-15), lane `k` pin `j` (16 + 2k + j, for lane chaining; 22-23 read 0 because lane 3 is
+  not built), event flag `i` (24 + i).
 
 ## 7. Pin fabric
 
 Each output-capable pad (`uo_out[0..6]`, `uio[0..7]`) has an 8-bit route:
-`src[2:0]` (0 off, 1-4 lane 0-3, 5 host GPIO, 6 IRQ), `bit[5:3]` (lane pin), `mode[7:6]`
-(0 push-pull, 1 open drain, 2 open source, 3 inverted). Open drain drives low when the lane
-pin is 0 and its direction bit is 1, and releases the pad otherwise; it never drives high.
+`src[2:0]` (0 off, 1-3 lane 0-2, 4 reserved for lane 3 and drives nothing, 5 host GPIO,
+6 IRQ), `bit[5:3]` (lane pin), `mode[7:6]` (0 push-pull, 1 open drain, 2 open source,
+3 inverted). Open drain drives low when the lane pin is 0 and its direction bit is 1, and
+releases the pad otherwise; it never drives high.
 `uo_out` pads ignore the direction bit. `uo_out[7]` is the host MISO. After reset every route
 is "off", so all `uio` pads are inputs. Inputs have a 2-flop synchroniser and an optional
 per-pad glitch filter (a change is accepted after `N+1` consecutive cycles, `N` = 0..3).
@@ -172,7 +178,7 @@ synchroniser; writes work up to about clk/6.
 | Address | Register |
 |---|---|
 | `0x00` | ID = `0x544C4531` ("TLE1") |
-| `0x01` | CTRL: [3:0] lane enable; write 1 to [7:4] restarts lanes (clears all dynamic lane state and FIFOs, keeps configuration and IMEM) |
+| `0x01` | CTRL: [3:0] lane enable (bit 3 is stored but there is no lane 3); write 1 to [7:4] restarts lanes (clears all dynamic lane state and FIFOs, keeps configuration and IMEM) |
 | `0x02` | EVT: [7:0] event flags, [15:8] IRQ mask |
 | `0x03` | FILT: [15:0] per-pad filter enable (ui 0-7, uio 8-15), [17:16] N |
 | `0x04` | TIME: 24-bit timebase (read only) |

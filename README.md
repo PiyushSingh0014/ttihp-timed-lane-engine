@@ -3,7 +3,7 @@
 # Timed-Lane Engine
 
 A reprogrammable protocol-emulator ASIC for Tiny Tapeout (IHP 130 nm, 8x4 tiles), built for
-the Jane Street protocol-emulator competition. Four timed lanes run small programs with an
+the Jane Street protocol-emulator competition. Three timed lanes run small programs with an
 NCO/DPLL timebase and a hardware coding chain (CRC, bit stuffing, NRZI, Manchester,
 differential, readback), so one chip can speak UART, SPI, I2C, CAN, low-speed USB, PS/2,
 WS2812, Joybus and protocols it was never designed for.

@@ -23,6 +23,11 @@
   "//": "the core for this design) and the timing margin at 60 MHz does not need it.",
   "SYNTH_STRATEGY": "AREA 0",
 
+  "//": "Timing constraints: the generic Tiny Tapeout SDC plus two lines for the IMEM latch array",
+  "//": "(see tle.sdc). Without them the resizer runs past GitHub's 6-hour job limit.",
+  "PNR_SDC_FILE": "dir::tle.sdc",
+  "SIGNOFF_SDC_FILE": "dir::tle.sdc",
+
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,

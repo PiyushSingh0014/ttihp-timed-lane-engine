@@ -3,7 +3,7 @@ project:
   title:        "Timed-Lane Engine: reprogrammable protocol emulator"
   author:       "PiyushSingh0014"
   discord:      ""
-  description:  "Four timed lanes with NCO/DPLL ticks and a coding chain (CRC, bit stuffing, NRZI/Manchester) that run UART, SPI, I2C, CAN, USB LS and more"
+  description:  "Three timed lanes with NCO/DPLL ticks and a coding chain (CRC, bit stuffing, NRZI/Manchester) that run UART, SPI, I2C, CAN, USB LS and more"
   language:     "Verilog"
   clock_hz:     60000000
 
