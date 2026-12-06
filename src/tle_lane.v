@@ -82,8 +82,11 @@ module tle_lane (
   wire [23:0] instr;
 `ifndef TLE_FLOP_IMEM
   // Latch array (default): about 40% smaller per bit than flip-flops, and no hold buffers.
-  // The write data and the one-hot row enable are registered; a row is transparent in the
-  // low phase of clk, so the registered row enable is stable while the latch is open.
+  // A write registers the data (held until the next write) and a one-cycle one-hot row
+  // enable. Each row has an integrated clock gate (tle_clkgate), so the row's latches are
+  // transparent only during the high phase of the cycle after the write. Every path through
+  // the latches is then a full-cycle path for timing, and the data is stable while they are
+  // open. A write becomes visible to the lane two cycles after imem_we.
   // Latches have no reset: IMEM contents are undefined until the host loads a program.
   // Define TLE_FLOP_IMEM for the flip-flop version.
   reg [23:0] imem_wd_q;
@@ -93,7 +96,7 @@ module tle_lane (
       imem_wd_q  <= 24'd0;
       imem_row_q <= 32'd0;
     end else begin
-      imem_wd_q  <= imem_wdata;
+      if (imem_we) imem_wd_q <= imem_wdata;
       imem_row_q <= imem_we ? (32'd1 << imem_waddr) : 32'd0;
     end
   end
@@ -101,9 +104,11 @@ module tle_lane (
   genvar gi;
   generate
     for (gi = 0; gi < 32; gi = gi + 1) begin : g_imem
+      wire gclk;
+      tle_clkgate u_cg (.clk(clk), .en(imem_row_q[gi]), .gclk(gclk));
       reg [23:0] q;
       /* verilator lint_off LATCH */
-      always @(*) if (imem_row_q[gi] & ~clk) q = imem_wd_q;
+      always @(*) if (gclk) q = imem_wd_q;
       /* verilator lint_on LATCH */
       assign imem_q[gi] = q;
     end
@@ -767,4 +772,22 @@ module tle_lane (
     endcase
   end
 
+endmodule
+
+// Integrated clock gate: gclk = clk & (en sampled while clk is low).
+// Synthesis uses the IHP cell; simulation uses an equivalent model.
+module tle_clkgate (
+    input  wire clk,
+    input  wire en,
+    output wire gclk
+);
+`ifdef SYNTHESIS
+  sg13cmos5l_lgcp_1 u_icg (.GCLK(gclk), .CLK(clk), .GATE(en));
+`else
+  reg en_l;
+  /* verilator lint_off LATCH */
+  always @(*) if (!clk) en_l = en;
+  /* verilator lint_on LATCH */
+  assign gclk = clk & en_l;
+`endif
 endmodule
