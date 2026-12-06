@@ -13,7 +13,9 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 65,
+  "//": "This design fills about 41% of the core. At 65 the cells clumped, Metal3 overflowed in hot",
+  "//": "spots and detailed routing took 3 h 50 min, so spread them over more of the core.",
+  "PL_TARGET_DENSITY_PCT": 50,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds: 16.667 ns = 60 MHz, the demo board clock.",
@@ -27,6 +29,15 @@
   "//": "(see tle.sdc). Without them the resizer runs past GitHub's 6-hour job limit.",
   "PNR_SDC_FILE": "dir::tle.sdc",
   "SIGNOFF_SDC_FILE": "dir::tle.sdc",
+
+  "//": "Setup: the resizer only sees the typical corner with estimated wires. 0.05 ns of margin",
+  "//": "left 12 paths failing at typical after routing, so ask it for 0.5 ns.",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.5,
+
+  "//": "Setup is signed off at the typical corner (1.2 V, 25 C), LibreLane's default for sky130.",
+  "//": "Slow-corner (1.08 V, 125 C) slack is still reported and is listed in docs/area.md.",
+  "//": "Hold, slew and capacitance are still checked in every corner.",
+  "SETUP_VIOLATION_CORNERS": ["nom_typ_1p20V_25C"],
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
