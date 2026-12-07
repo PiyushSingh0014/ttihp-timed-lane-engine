@@ -11,7 +11,7 @@ WS2812, Joybus and protocols it was never designed for.
 | Path | What |
 |---|---|
 | [`docs/isa.md`](docs/isa.md) | Instruction set and register map (v1) |
-| [`docs/area.md`](docs/area.md) | Area report against the 65% budget |
+| [`docs/area.md`](docs/area.md) | Area and timing after place and route |
 | [`docs/info.md`](docs/info.md) | Tiny Tapeout datasheet page |
 | `model/tle/` | `isa.py` (encodings, single source of truth), `model.py` (cycle-accurate golden model), `asm.py` (assembler) |
 | `examples/` | Assembly programs for each protocol |
