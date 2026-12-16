@@ -18,6 +18,8 @@ from tle import isa
 from tle.asm import assemble_file, assemble_text
 from tle.model import Engine
 
+from buses import (dshot_frame, wiegand26, wiegand_waveform, I2cTarget, JtagTap, OneWireDevice, Ps2Device, SwdTarget,
+                   spi_controller_wave)
 from host import SpiHost
 from refs import can_frame_bits, lsb_bits, uart_waveform, usb_crc16
 
@@ -49,15 +51,15 @@ class Recorder:
         return o
 
 
-def lane_words(fname):
-    return assemble_file(os.path.join(EX, fname))
+def lane_words(fname, clock_hz=60e6):
+    return assemble_file(os.path.join(EX, fname), clock_hz)
 
 
-def boot(rec, host, *names):
+def boot(rec, host, *names, clock_hz=60e6):
     pads = {}
     mask = 0
     for nm in names:
-        img = lane_words(nm)
+        img = lane_words(nm, clock_hz)
         host.load(img, start=False, merge_pads=pads)
         for a, d in img['writes']:
             if isa.G_PADCFG <= a < isa.G_PADCFG + 4:
@@ -327,11 +329,174 @@ def sc_stuff_ones6_nrzi(rec, host):
     stuff_scenario('nrzi', 6, 'ones')(rec, host)
 
 
+# ------------------------------------------------------------------ Phase D programs
+def run_loop(rec, host, n):
+    """Run n cycles with the host idle, the external bus model in host.loop stepping."""
+    for _ in range(n):
+        extra, uio = host.loop(*host.last)
+        host.last = rec.step(0x40 | extra, uio)
+
+
+def sc_i2c(rec, host):
+    from test_protocols import i2c_word
+    tgt = I2cTarget(0x50, stretch=150)
+
+    def bus(uo, uio, oe):
+        scl = 0 if (oe >> 1) & 1 or tgt.scl_low else 1
+        sda = 0 if oe & 1 or tgt.sda_low else 1
+        tgt.step(scl, sda)
+        return 0, sda | (scl << 1)
+    host.loop = bus
+    boot(rec, host, 'i2c_controller.tla')
+    txf = isa.lane_addr(0, isa.L_TXF)
+    rxf = isa.lane_addr(0, isa.L_RXF)
+    host.write(txf, [i2c_word(0xA0, start=True), i2c_word(0x30), i2c_word(0x6B, stop=True)])
+    run_loop(rec, host, 6000)
+    got = host.read(rxf, 3)                     # the RX FIFO holds 4 words: empty it first
+    host.write(txf, [i2c_word(0xA0, start=True), i2c_word(0x30),
+                     i2c_word(0xA1, start=True), i2c_word(ack=1, stop=True)])
+    run_loop(rec, host, 8000)
+    got += host.read(rxf, 4)
+    assert [w >> 1 for w in got] == [0xA0, 0x30, 0x6B, 0xA0, 0x30, 0xA1, 0x6B], got
+    assert tgt.mem[0x30] == 0x6B
+
+
+def sc_jtag(rec, host):
+    from test_protocols import jtag_reset, jtag_scan, jtag_words
+    tap = JtagTap(idcode=0x4BA00477)
+    host.loop = lambda uo, uio, oe: (tap.step(uo & 1, (uo >> 2) & 1, (uo >> 1) & 1), 0)
+    boot(rec, host, 'jtag.tla')
+    cyc, idx = jtag_scan(False, [0] * 32)
+    seq = jtag_reset() + cyc
+    words = jtag_words(seq)
+    assert len(words) <= 4
+    host.write(isa.lane_addr(0, isa.L_TXF), words)
+    run_loop(rec, host, len(words) * 16 * 60 + 200)
+    got = host.read(isa.lane_addr(0, isa.L_RXF), len(words))
+    tdo = [(w >> (16 + i)) & 1 for w in got for i in range(16)]
+    off = len(jtag_reset())
+    assert sum(tdo[off + i] << k for k, i in enumerate(idx)) == 0x4BA00477
+
+
+def sc_swd(rec, host):
+    from test_protocols import swd_line_reset, swd_read_cmds
+    tgt = SwdTarget(idcode=0x2BA01477)
+
+    def bus(uo, uio, oe):
+        host_oe = (oe >> 2) & 1
+        d = (uio >> 2) & 1 if host_oe else (1 if tgt.drive is None else tgt.drive)
+        tgt.step((uo >> 3) & 1, d)
+        return 0, d << 2
+    host.loop = bus
+    boot(rec, host, 'swd.tla')
+    words = swd_line_reset() + swd_read_cmds(0, 0x0)
+    txf = isa.lane_addr(1, isa.L_TXF)
+    for k, n in ((0, 1800), (4, 600), (8, 1400)):  # at most 4 words fit in the TX FIFO
+        host.write(txf, words[k:k + 4])
+        run_loop(rec, host, n)
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 3)
+    assert got[1] == 0x2BA01477, [hex(g) for g in got]
+
+
+def sc_spi_target(rec, host):
+    host.ui_extra = 0x08                                 # CS_n high while the host loads
+    boot(rec, host, 'spi_target.tla')
+    host.write(isa.lane_addr(2, isa.L_TXF), [0xA5 << 24, 0x3C << 24])
+    wave, rises = spi_controller_wave([[0x12, 0x34], [(0x0F, 3)], [0x77]])
+    miso = []
+    for cs, sck, mosi in wave:
+        uo = rec.step(0x40 | (sck << 2) | (cs << 3) | (mosi << 4), 0)[0]
+        miso.append((uo >> 5) & 1)
+    got = host.read(isa.lane_addr(2, isa.L_RXF), 3)
+    assert [g & 0xFF for g in got] == [0x12, 0x34, 0x77], got
+    bits = [miso[r[0]] for r in rises[:16]]
+    assert bits == [(0xA5 >> (7 - i)) & 1 for i in range(8)] + [(0x3C >> (7 - i)) & 1
+                                                               for i in range(8)]
+
+
+def sc_ps2_host_tx(rec, host):
+    from test_protocols import ps2_odd_parity
+    dev = Ps2Device(half=30, inhibit=590, start_delay=50)
+
+    def bus(uo, uio, oe):
+        clk = 0 if (oe >> 2) & 1 or dev.clk_low else 1
+        data = 0 if (oe >> 3) & 1 or dev.data_low else 1
+        dev.step(clk, data)
+        return 0, (clk << 2) | (data << 3)
+    host.loop = bus
+    boot(rec, host, 'ps2_host_tx.tla', clock_hz=6e6)
+    host.write(isa.lane_addr(0, isa.L_TXF), [0xF4 | (ps2_odd_parity(0xF4) << 8)])
+    run_loop(rec, host, 3200)
+    assert dev.log == [('RX', 0xF4, True, True)], dev.log
+    assert host.read(isa.lane_addr(0, isa.L_RXF), 1)[0] >> 31 == 0
+
+
+def sc_onewire(rec, host):
+    from test_protocols import OW_ROM, ow_byte
+    dev = OneWireDevice(OW_ROM, cycles_per_us=6)
+
+    def bus(uo, uio, oe):
+        line = 0 if (oe >> 4) & 1 or dev.low else 1
+        dev.step(line)
+        return 0, line << 4
+    host.loop = bus
+    boot(rec, host, 'onewire.tla', clock_hz=6e6)
+    host.write(isa.lane_addr(1, isa.L_TXF), [1, ow_byte(0x33), ow_byte(0xFF), ow_byte(0xFF)])
+    run_loop(rec, host, 17000)
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 4)
+    assert got[0] >> 31 == 0 and [g >> 24 for g in got[1:]] == [0x33, OW_ROM[0], OW_ROM[1]]
+
+
+def sc_usb_tx_rx(rec, host):
+    from test_protocols import usb_data_packet, usb_rx_decode
+    host.loop = lambda uo, uio, oe: (0, (uio & oe & 3) | (~oe & 1))   # D- pull-up
+    boot(rec, host, 'usb_ls_tx.tla', 'usb_ls_rx.tla')
+    bits = lsb_bits([0x80] + usb_data_packet([0xFF, 0xFF, 0x3C]))
+    words = [len(bits) - 1] + [sum(b << i for i, b in enumerate(bits[k:k + 32]))
+                               for k in range(0, len(bits), 32)]
+    host.write(isa.lane_addr(1, isa.L_TXF), words)
+    run_loop(rec, host, 40 * (len(bits) + 20))
+    st = host.read(isa.lane_addr(0, isa.L_FSTAT), 1)[0]
+    got = host.read(isa.lane_addr(0, isa.L_RXF), (st >> 4) & 7)
+    assert usb_rx_decode(got) == bits
+
+
+def sc_can_tx_rx(rec, host):
+    from test_protocols import can_body, can_rx_bits
+    host.loop = lambda uo, uio, oe: (uo & (uo >> 1) & 1, 0)   # bus = TX AND the ACK
+    boot(rec, host, 'can_tx.tla', 'can_rx.tla')
+    raw = can_frame_bits(0x0F0, [0x5A])
+    padded = raw + [0] * (-len(raw) % 32)
+    words = [(len(raw) - 1) << 16] + [int(''.join(map(str, padded[k:k + 32])), 2)
+                                      for k in range(0, len(padded), 32)]
+    host.write(isa.lane_addr(0, isa.L_TXF), words)
+    run_loop(rec, host, 60 * 75)
+    evt = host.read(isa.G_EVT, 1)[0]
+    assert evt & 0x3E == 0x14, hex(evt)                # sent + ACK seen, received OK
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 2)
+    assert can_rx_bits(got, 1) == can_body(0x0F0, [0x5A])
+
+
+def sc_blind_dshot_wiegand(rec, host):
+    host.loop = lambda uo, uio, oe: (0, 0x60)            # Wiegand DATA0/DATA1 idle high
+    boot(rec, host, 'blind/dshot600.tla', 'blind/wiegand_rx.tla')
+    host.write(isa.lane_addr(0, isa.L_TXF), [dshot_frame(1046, 1) << 16])
+    host.write(isa.lane_addr(1, isa.L_TXF), [25])
+    bits = wiegand26(42, 0x1234)
+    for d0, d1 in wiegand_waveform([bits], width=40, gap=80, frame_gap=200):
+        rec.step(0x40, (d0 << 5) | (d1 << 6))
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 1)[0]
+    assert got == sum(b << (25 - i) for i, b in enumerate(bits)), hex(got)
+
+
 SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_aborted_reads,
                                          sc_uart_rx_offset, sc_spi,
                                          sc_ws2812_joybus, sc_can, sc_usb, sc_manchester_ps2,
                                          sc_dpll_soft, sc_crc_rx, sc_registers,
-                                         sc_stuff_identical5, sc_stuff_ones6_nrzi)}
+                                         sc_stuff_identical5, sc_stuff_ones6_nrzi,
+                                         sc_i2c, sc_jtag, sc_swd, sc_spi_target,
+                                         sc_ps2_host_tx, sc_onewire, sc_usb_tx_rx,
+                                         sc_can_tx_rx, sc_blind_dshot_wiegand)}
 
 
 # ------------------------------------------------------------------ runner

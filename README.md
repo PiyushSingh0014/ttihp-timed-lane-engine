@@ -6,17 +6,19 @@ A reprogrammable protocol-emulator ASIC for Tiny Tapeout (IHP 130 nm, 8x4 tiles)
 the Jane Street protocol-emulator competition. Three timed lanes run small programs with an
 NCO/DPLL timebase and a hardware coding chain (CRC, bit stuffing, NRZI, Manchester,
 differential, readback), so one chip can speak UART, SPI, I2C, CAN, low-speed USB, PS/2,
-WS2812, Joybus and protocols it was never designed for.
+WS2812, Joybus, JTAG, SWD and protocols it was never designed for.
 
 | Path | What |
 |---|---|
 | [`docs/isa.md`](docs/isa.md) | Instruction set and register map (v1) |
+| [`docs/protocols.md`](docs/protocols.md) | Each protocol program, its host interface and what it is tested against |
 | [`docs/area.md`](docs/area.md) | Area and timing after place and route |
 | [`docs/info.md`](docs/info.md) | Tiny Tapeout datasheet page |
 | `model/tle/` | `isa.py` (encodings, single source of truth), `model.py` (cycle-accurate golden model), `asm.py` (assembler) |
 | `examples/` | Assembly programs for each protocol |
 | `src/` | RTL: `tt_um_piyushsingh0014_tle.v` (top), `tle_lane.v`, generated `.vh` headers |
 | `model/tests/` | pytest: protocol tests on the model, and lockstep RTL vs model on every pad, every cycle |
+| `model/tle/hostlib.py`, `host/micropython/` | Host library (PC and RP2350 MicroPython) with one driver class per protocol program |
 | `test/` | cocotb pin-level tests for the Tiny Tapeout flow |
 | `synth/area.py` | Yosys block synthesis and area report |
 

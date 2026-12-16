@@ -11,8 +11,8 @@
 .pad uio0 0                ; D-
 .pad uio1 1                ; D+
 
+    set sym, 1                 ; J (D- = 1, D+ = 0) before enabling the drivers: no SE0 glitch
     set pindirs, 3
-    set sym, 1                 ; J (D- = 1, D+ = 0)
 .wrap_target
     out x, 16                  ; bit count - 1 (right shift: low half first)
     out null, 16
