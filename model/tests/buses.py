@@ -551,3 +551,95 @@ def usb_ls_waveform(packets, cycles_per_bit=40.0, gap_bits=8):
         emit(0, 0, 2)
         emit(1, 0, gap_bits)
     return out
+
+
+# --------------------------------------------------------------------------- blind protocols
+def dshot_frame(throttle, telemetry=0):
+    """DShot frame: 11-bit throttle, telemetry bit, 4-bit XOR of the other three nibbles."""
+    v = (throttle << 1) | telemetry
+    return (v << 4) | ((v ^ (v >> 4) ^ (v >> 8)) & 0xF)
+
+
+def dshot_decode(wave, cycles_per_us):
+    """Frames from a DShot600 line: a 1 is high ~1.25 us, a 0 ~0.625 us; frames are
+    separated by more than 2 us of low. Returns (frames, high widths, bit periods) in cycles."""
+    us = cycles_per_us
+    rises = [i for i in range(1, len(wave)) if wave[i] and not wave[i - 1]]
+    frames, cur, widths, periods = [], [], [], []
+    for k, r in enumerate(rises):
+        f = next(i for i in range(r, len(wave)) if not wave[i])
+        widths.append(f - r)
+        if cur and r - rises[k - 1] > 2.5 * us:
+            frames.append(cur)
+            cur = []
+        elif cur:
+            periods.append(r - rises[k - 1])
+        cur.append(1 if (f - r) > 0.94 * us else 0)
+    frames.append(cur)
+    return [sum(b << (len(fr) - 1 - i) for i, b in enumerate(fr)) for fr in frames
+            if len(fr) == 16], widths, periods
+
+
+SENT_POLY = 0b1101            # x^4 + x^3 + x^2 + 1, without the x^4 term
+
+
+def _sent_mul_x4(v):
+    """v * x^4 mod (x^4 + x^3 + x^2 + 1)."""
+    for _ in range(4):
+        v <<= 1
+        if v & 0x10:
+            v = (v ^ 0x10) ^ SENT_POLY
+    return v
+
+
+def sent_crc4(nibbles):
+    """SAE J2716 (2010) CRC-4 of the data nibbles: seed 0101, then one 0 nibble appended."""
+    crc = 0b0101
+    for n in list(nibbles) + [0]:
+        crc = _sent_mul_x4(crc) ^ n
+    return crc
+
+
+def sent_decode(wave, cycles_per_tick_hint=None):
+    """Falling-edge-to-falling-edge periods of a SENT line, in ticks calibrated from each
+    56-tick sync pulse. Returns a list of frames: (status, data nibbles, crc, pause or None),
+    and the low times (in ticks) of every pulse."""
+    falls = [i for i in range(1, len(wave)) if wave[i - 1] and not wave[i]]
+    lows = []
+    for f in falls:
+        r = next((i for i in range(f, len(wave)) if wave[i]), None)
+        if r is not None:
+            lows.append(r - f)
+    periods = [b - a for a, b in zip(falls, falls[1:])]
+    frames, k = [], 0
+    while k < len(periods):
+        tick = periods[k] / 56
+        if cycles_per_tick_hint and abs(tick - cycles_per_tick_hint) > 0.1 * cycles_per_tick_hint:
+            k += 1
+            continue
+        vals = [round(p / tick) for p in periods[k + 1:k + 10]]
+        if len(vals) < 8:
+            break
+        nib = [v - 12 for v in vals[:8]]
+        pause = vals[8] if len(vals) > 8 and vals[8] != 56 else None
+        frames.append((nib[0], nib[1:7], nib[7], pause))
+        k += 9 + (1 if pause is not None else 0)
+    return frames, [lo / (periods[0] / 56) for lo in lows]
+
+
+def wiegand26(facility, card):
+    """26-bit Wiegand: even parity over the first 12 bits, 8-bit facility, 16-bit card,
+    odd parity over the last 12 bits. Returns the bits, first bit first."""
+    body = [(facility >> (7 - i)) & 1 for i in range(8)] + [(card >> (15 - i)) & 1
+                                                             for i in range(16)]
+    return [sum(body[:12]) & 1] + body + [1 - (sum(body[12:]) & 1)]
+
+
+def wiegand_waveform(frames, width=100, gap=300, frame_gap=2000):
+    """(DATA0, DATA1) levels per clock: a 0 pulses DATA0 low, a 1 pulses DATA1 low."""
+    out = [(1, 1)] * frame_gap
+    for bits in frames:
+        for b in bits:
+            out += [(1, 0) if b else (0, 1)] * width + [(1, 1)] * gap
+        out += [(1, 1)] * frame_gap
+    return out

@@ -18,7 +18,7 @@ from tle import isa
 from tle.asm import assemble_file, assemble_text
 from tle.model import Engine
 
-from buses import (I2cTarget, JtagTap, OneWireDevice, Ps2Device, SwdTarget,
+from buses import (dshot_frame, wiegand26, wiegand_waveform, I2cTarget, JtagTap, OneWireDevice, Ps2Device, SwdTarget,
                    spi_controller_wave)
 from host import SpiHost
 from refs import can_frame_bits, lsb_bits, uart_waveform, usb_crc16
@@ -477,6 +477,18 @@ def sc_can_tx_rx(rec, host):
     assert can_rx_bits(got, 1) == can_body(0x0F0, [0x5A])
 
 
+def sc_blind_dshot_wiegand(rec, host):
+    host.loop = lambda uo, uio, oe: (0, 0x60)            # Wiegand DATA0/DATA1 idle high
+    boot(rec, host, 'blind/dshot600.tla', 'blind/wiegand_rx.tla')
+    host.write(isa.lane_addr(0, isa.L_TXF), [dshot_frame(1046, 1) << 16])
+    host.write(isa.lane_addr(1, isa.L_TXF), [25])
+    bits = wiegand26(42, 0x1234)
+    for d0, d1 in wiegand_waveform([bits], width=40, gap=80, frame_gap=200):
+        rec.step(0x40, (d0 << 5) | (d1 << 6))
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 1)[0]
+    assert got == sum(b << (25 - i) for i, b in enumerate(bits)), hex(got)
+
+
 SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_aborted_reads,
                                          sc_uart_rx_offset, sc_spi,
                                          sc_ws2812_joybus, sc_can, sc_usb, sc_manchester_ps2,
@@ -484,7 +496,7 @@ SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_abo
                                          sc_stuff_identical5, sc_stuff_ones6_nrzi,
                                          sc_i2c, sc_jtag, sc_swd, sc_spi_target,
                                          sc_ps2_host_tx, sc_onewire, sc_usb_tx_rx,
-                                         sc_can_tx_rx)}
+                                         sc_can_tx_rx, sc_blind_dshot_wiegand)}
 
 
 # ------------------------------------------------------------------ runner

@@ -27,6 +27,7 @@ what the host library sends and receives.
 | `onewire` | 1 | uio4 (open drain) | 1 per reset or byte | DS18B20-like device: presence, READ ROM, scratchpad, CRC-8 |
 | `nec_ir_tx` | 2 | uo6 (IR LED) | 1 per frame | NEC decoder working from the carrier bursts |
 | `usb_ls_rx` | 0 | uio0 D-, uio1 D+ | packet bits + status | reference NRZI/stuffing encoder at ±1.5%, and `usb_ls_tx` loopback |
+| `blind/dshot600`, `blind/sent_tx`, `blind/wiegand_rx` | 0, 2, 1 | uo0 / uo4 / uio5-6 | see [blind.md](blind.md) | decoders written from the public docs only |
 | `can_rx` | 1 | ui0 RX, uo1 TX (ACK) | header + bit string | reference frames at 1% clock error, DLC 0/2/8, bad CRC; `can_tx` loopback |
 
 ## I2C controller (`i2c_controller.tla`)
