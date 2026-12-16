@@ -156,6 +156,15 @@ class Tle:
                 self.port.idle()
         raise Timeout('lane %d TX FIFO stayed full' % lane)
 
+    def wait_tx_empty(self, lane):
+        """Wait until the lane has pulled every TX word (RX words are kept for recv())."""
+        for _ in range(self.timeout):
+            self._drain(lane)
+            if self.fstat(lane)[0] == 0:
+                return
+            self.port.idle()
+        raise Timeout('lane %d TX FIFO did not empty' % lane)
+
     def recv(self, lane, n):
         """Wait for n RX words from a lane."""
         for _ in range(self.timeout):
@@ -221,6 +230,8 @@ class I2c:
         bad = [k for k, w in enumerate(rx) if w & 1]
         if bad and not stop:
             self._stop()
+        elif stop:
+            self._settle()
         if bad:
             if bad[0] == 0:
                 raise Nack('no device at 0x%02x' % addr)
@@ -231,12 +242,22 @@ class I2c:
 
     def _stop(self):
         self.tle.send(self.lane, [i2c_word(nodata=True, stop=True)])
+        self._settle()
+
+    def _settle(self):
+        """Return only once a STOP is on the bus. The last RX word is pushed after the
+        ACK bit, before the STOP sequence runs, so queue a word that does nothing (no
+        byte, no STOP): the lane pulls it only after the STOP, then wait for that."""
+        self.tle.send(self.lane, [i2c_word(nodata=True)])
+        self.tle.wait_tx_empty(self.lane)
+        self.tle.idle()
 
     def read(self, addr, n):
         """Read n bytes (ACK each, NACK the last, then STOP)."""
         words = [i2c_word((addr << 1) | 1, start=True)]
         words += [i2c_word(ack=0) for _ in range(n - 1)] + [i2c_word(ack=1, stop=True)]
         rx = self._run(words, len(words))
+        self._settle()
         if rx[0] & 1:                     # the queued reads ran on an idle bus, then STOP
             raise Nack('no device at 0x%02x' % addr)
         return bytes((w >> 1) & 0xFF for w in rx[1:])

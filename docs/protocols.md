@@ -95,7 +95,8 @@ before the edge that samples it. SCK up to about clk/16 (3.75 MHz at 60 MHz).
 TX word: the reply byte in `[31:24]`; 0x00 goes out when none is queued. When a byte ends with
 CS_n still low the lane fetches the next reply straight away, so queue the replies of one
 transaction at a time. RX word: the byte received in `[7:0]`. Raising CS_n mid-byte drops
-the partial byte and resynchronises.
+the partial byte and resynchronises. CS_n must be high (deselected) when the lane starts,
+or the lane takes the first queued reply at once.
 
 ## PS/2 host-to-device (`ps2_host_tx.tla`)
 

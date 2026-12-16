@@ -298,6 +298,11 @@ def test_swd_bad_parity_is_refused():
 # =========================================================================== SPI target
 def spi_target_run(transactions, replies):
     eng = boot('spi_target.tla')
+    # boot() loads with ui_in = 0, i.e. CS_n low, so the lane starts out "selected" and its
+    # first `pull noblock` would take a reply queued now. Deselect it first, as a real bus
+    # with CS_n pulled up would be, and only then queue the replies.
+    for _ in range(8):
+        eng.step(ui_in=1 << 3)
     fifo = Fifo(eng, 2, [r << 24 for r in replies])
     fifo.service()                                      # replies queued before any edge
     wave, rises = spi_controller_wave(transactions)

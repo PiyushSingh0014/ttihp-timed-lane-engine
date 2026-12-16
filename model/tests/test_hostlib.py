@@ -48,7 +48,8 @@ def test_i2c_driver():
     with pytest.raises(hostlib.Nack):
         i2c.read(0x42, 1)
     assert tgt.log[-1] == ('P',)                         # the bus was released after the NACK
-    assert i2c.read(0x50, 1) == bytes([tgt.mem[tgt.ptr]])
+    expect = tgt.mem[tgt.ptr]                            # (a NACKed read does not move ptr)
+    assert i2c.read(0x50, 1) == bytes([expect])
 
 
 def test_jtag_driver():
