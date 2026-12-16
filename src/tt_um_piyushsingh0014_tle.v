@@ -313,4 +313,9 @@ module tt_um_piyushsingh0014_tle (
 
   wire _unused = &{ena, 1'b0};
 
+`ifdef FORMAL
+  // Formal properties (SymbiYosys, formal/top.sby). Not seen by synthesis or simulation.
+`include "tle_top_props.vh"
+`endif
+
 endmodule

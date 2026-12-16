@@ -772,6 +772,11 @@ module tle_lane (
     endcase
   end
 
+`ifdef FORMAL
+  // Formal properties (SymbiYosys, formal/lane.sby). Not seen by synthesis or simulation.
+`include "tle_lane_props.vh"
+`endif
+
 endmodule
 
 // Integrated clock gate: gclk = clk & (en sampled while clk is low).

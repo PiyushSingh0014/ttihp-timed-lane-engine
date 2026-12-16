@@ -1,0 +1,42 @@
+# Formal proofs for one timed lane (src/tle_lane.v + formal/tle_lane_props.vh).
+# Run all tasks with formal/run_formal.sh, or one with: sby -f lane.sby fifo
+#
+# The lane is the top module, so every input (host bus, IMEM writes, pads, events, run,
+# restart) is a free variable on every cycle: the proofs hold for every program and every
+# host behaviour. IMEM is built from flip-flops here (TLE_FLOP_IMEM); the chip uses a latch
+# array with the same read behaviour, which the lockstep simulations cover.
+[tasks]
+fifo
+stuff
+crc
+cover
+
+[options]
+fifo:  mode prove
+fifo:  depth 4
+stuff: mode prove
+stuff: depth 4
+crc:   mode prove
+crc:   depth 3
+cover: mode cover
+cover: depth 10
+
+[engines]
+fifo:  smtbmc z3
+stuff: smtbmc z3
+crc:   smtbmc z3
+cover: smtbmc z3
+
+[script]
+fifo:  read_verilog -formal -DTLE_FLOP_IMEM -DFV_FIFO tle_lane.v
+stuff: read_verilog -formal -DTLE_FLOP_IMEM -DFV_STUFF tle_lane.v
+crc:   read_verilog -formal -DTLE_FLOP_IMEM -DFV_CRC tle_lane.v
+cover: read_verilog -formal -DTLE_FLOP_IMEM -DFV_FIFO -DFV_STUFF -DFV_CRC -DFV_COVER tle_lane.v
+prep -top tle_lane
+async2sync
+
+[files]
+../src/tle_lane.v
+../src/tle_isa.vh
+../src/tle_lane_fields.vh
+tle_lane_props.vh
