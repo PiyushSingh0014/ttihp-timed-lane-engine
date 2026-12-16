@@ -24,6 +24,9 @@ jobs:
         if: always()
         shell: bash
         run: |
+          # Report only: never fail the job. Without this, "| head" closing a pipe early ends the
+          # step with SIGPIPE (exit 141) under the default "bash -eo pipefail" (run 49566192429).
+          set +e +o pipefail
           shopt -s nullglob
           for m in runs/wokwi/final/metrics.json; do
             echo "::group::Key metrics ($m)"
@@ -55,6 +58,7 @@ jobs:
             fi
             echo "::endgroup::"
           done
+          exit 0
 
   precheck:
     needs: gds
