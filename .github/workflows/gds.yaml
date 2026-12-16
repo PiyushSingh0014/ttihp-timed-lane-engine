@@ -18,6 +18,48 @@ jobs:
         with:
           pdk: ihp-sg13cmos5l # or ihp-sg13g2
 
+      # The flow's own summary table is cut to 80 columns in the log, so print the numbers
+      # that matter (timing per corner, slew/cap, utilisation, DRC/LVS) in full, pass or fail.
+      - name: Print timing and routing summary
+        if: always()
+        shell: bash
+        run: |
+          # Report only: never fail the job. Without this, "| head" closing a pipe early ends the
+          # step with SIGPIPE (exit 141) under the default "bash -eo pipefail" (run 49566192429).
+          set +e +o pipefail
+          shopt -s nullglob
+          for m in runs/wokwi/final/metrics.json; do
+            echo "::group::Key metrics ($m)"
+            python3 - "$m" <<'PY'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          keys = ("timing__setup", "timing__hold", "design__max_slew", "design__max_cap",
+                  "design__max_fanout", "utilization", "route__wirelength", "drc_error",
+                  "lvs_error", "antenna__violating", "design__instance__count",
+                  "design__instance__area", "clock__skew")
+          for k in sorted(m):
+              if any(s in k for s in keys):
+                  print(f"{k} = {m[k]}")
+          PY
+            echo "::endgroup::"
+          done
+          for c in runs/wokwi/*-openroad-stapostpnr/*/; do
+            echo "::group::STA post-PnR $c"
+            cat "${c}ws.max.rpt" "${c}ws.min.rpt" 2>/dev/null | grep -v '^=*$'
+            if [ -f "${c}max.rpt" ]; then
+              echo "--- setup slack histogram (ns, rounded down) of the reported paths"
+              awk '/slack \(VIOLATED\)/ {printf "%d\n", $1 - 0.999}' "${c}max.rpt" | sort -n | uniq -c | head -n 20
+              echo "--- worst setup path"
+              awk '/^Startpoint:/ {n++} n==1' "${c}max.rpt" | head -n 160
+            fi
+            if [ -f "${c}checks.rpt" ]; then
+              echo "--- max slew / cap / fanout violators"
+              sed -n '/report_check_types/,$p' "${c}checks.rpt" | head -n 80
+            fi
+            echo "::endgroup::"
+          done
+          exit 0
+
   precheck:
     needs: gds
     runs-on: ubuntu-26.04

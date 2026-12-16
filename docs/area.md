@@ -1,90 +1,115 @@
-# Area report: week 1 gate
+# Area and timing report
 
-**Verdict: the four-lane engine passes the 65% gate (58.8% of core with flip-flop instruction
-memory, 50.6% with latch instruction memory). Adding the RV32E core with 2 KB of SRAM does
-not fit with four lanes (about 67%).** A choice is needed between dropping the core, dropping
-a lane, or shrinking the core's memory (section 4).
+**Verdict: the three-lane engine places, routes and meets timing at 60 MHz in the typical
+corner on the Tiny Tapeout IHP 8x4 slot, and passes the Tiny Tapeout precheck and the
+gate-level test.** The LibreLane flow completes with zero LVS and antenna errors and no hold
+violations in any corner. Cells cover 48% of the core (37.4% before place and route). Four
+lanes did not route (section 4).
 
-Reproduce with `python3 synth/area.py` (and `--experiments`). Raw numbers are in
-`synth/area.json` and `synth/area_experiments.json`.
+Timing numbers in section 2 are from GitHub Actions run 49768794912 of commit `1afa74f`
+(16 December 2026, LibreLane 3.1.0rc1, `ttihp27a` action): gds, precheck and gl_test all
+passed. Section 1 is from the earlier run of `02316dd` (LibreLane 3.1.0.dev8); the two place
+the same netlist and differ by under 1% in area and wire length. Pre-place-and-route
+synthesis estimates are in section 5 and come from `python3 synth/area.py`.
 
-## 1. Method
+## 1. Final design
 
-- Yosys `synth` + ABC mapped to the IHP `sg13cmos5l` typical library (1.2 V, 25 C); area is
-  the sum of standard cell areas from `stat -liberty`. SRAM macros use their LEF sizes.
-- Core area of the Tiny Tapeout IHP 8x4 slot with the template margins:
-  1718.40 x 703.08 um = **1,208,173 um2**. The 65% budget is 785,312 um2.
-- These are **pre-place-and-route** numbers. Placement, clock tree, hold fixing and buffering
-  usually add 10-20%, and the template places at 60% target density. That is why the gate is
-  65% and not 100%.
-- Every flip-flop has a reset (`dfrbpq_1`, 49 um2), so storage dominates: a flip-flop costs
-  about 49 um2 per bit, a latch about 31 um2.
+| Item | Value |
+|---|---|
+| Core area (8x4 tiles, template margins) | 1718.40 x 703.08 um = 1,208,173 um2 |
+| Synthesised cells (Yosys, `AREA 0`) | 27,017 cells, 451,475 um2 (37.4% of core) |
+| Utilisation at global placement | 41.2% (target density 50%) |
+| Standard cells after place and route | 36,540 cells, 580,209 um2 (48.0% of core) |
+| - sequential (5,239: flip-flops and the 2,112 IMEM latches) | 218,338 um2 |
+| - logic | 226,156 um2 |
+| - timing repair buffers (8,119) | 89,296 um2 |
+| - clock tree buffers (1,204) and IMEM row clock gates (96) | 40,222 um2 |
+| Routed wire length | 2.78 m |
+| Global routing usage, Metal2 / Metal3 / Metal4 | 66% / 72% / 31% |
 
-## 2. Per block
+Signal routing on this slot uses only Metal2 (vertical), Metal3 (horizontal) and Metal4
+(vertical), so Metal3 is the only horizontal layer and it is the one that fills up.
+
+## 2. Timing
+
+Constraints: the generic Tiny Tapeout SDC (16.667 ns clock, 0.25 ns uncertainty, 5% derate,
+input and output delay 20% of the period) plus two lines for the IMEM latches in
+[`src/tle.sdc`](../src/tle.sdc). The resizer optimises the typical corner; setup is signed off
+at the typical corner, and hold, slew and capacitance in all corners.
+
+| Corner | Setup worst slack | Setup failing endpoints | Clock limit (about) | Hold worst slack |
+|---|---:|---:|---:|---:|
+| Typical, 1.20 V, 25 C | +2.98 ns | 0 | 73 MHz | +0.28 ns |
+| Slow, 1.08 V, 125 C | -5.23 ns | 972 | 46 MHz | +0.60 ns |
+| Fast, 1.32 V, -40 C | +7.81 ns | 0 | 113 MHz | +0.08 ns |
+
+At room temperature and nominal supply the chip should run at the demo board's 60 MHz with
+about 18% margin. A hot, low-voltage worst case is good to about 46 MHz. (Run of `02316dd` with
+LibreLane 3.1.0.dev8: typical +1.71 ns, slow -7.19 ns.)
+
+The slow-corner critical path starts at the input filter enable register (`FILT`), goes
+through the pad filter select into a lane's tap multiplexers and on through the lane's
+instruction logic. Its delay is dominated by a few small gates driving long routed nets
+(0.14-0.28 pF). The flow still reports 71 max-slew and 43 max-capacitance warnings at the
+typical corner on nets like these.
+
+Two ways to buy back the slow corner, if worst-case sign-off at 60 MHz becomes a goal: let
+the resizer optimise the slow corner (`DEFAULT_CORNER`), or register the filtered pad inputs
+before the lanes (one cycle of extra input latency, so the model and ISA timing would change).
+
+## 3. What it took to get here
+
+| Build | Change | Result |
+|---|---|---|
+| 1 | 4 lanes, template defaults | Global placement failed: 102% density. Timing-driven synthesis added ~360,000 um2 of buffers, and synchronous reset added a tie cell per flop |
+| 2 | `AREA 0` synthesis, asynchronous reset behind a 2-flop synchroniser | 61% placed; detailed routing failed (congestion) |
+| 3 | Latch IMEM, target density 65 | 53% placed; Metal3 97%, detailed routing failed |
+| 4 | 3 lanes (experiment) | Routed (Metal3 68%); hit the 6 h job limit: resizer 2 h 10 min on half-cycle latch paths |
+| 5 | Each IMEM row behind a clock gate (`sg13cmos5l_lgcp_1`) | 6 h limit: resizer looped 5 h on 2,112 latch D pins at zero borrowed slack |
+| 6 | `src/tle.sdc`: latch D inputs are false paths (section 2) | Resizer 1 min; whole flow 5 h 36 min, DRC/LVS clean; setup failed at typical (12 endpoints) |
+| 7 | Target density 65 -> 50, resizer setup margin 0.5 ns | 4 h 34 min; typical setup -1.47 ns: weak gates on nets routed twice as long as estimated |
+| 8 | Slew, capacitance and timing repair after global routing | Flow complete, typical setup +1.71 ns. GitHub stopped the job at 6 h while it rendered the preview image |
+| 9 | Magic DRC step off (the precheck job runs IHP's KLayout DRC deck on the GDS) | Flow passed in 2 h 24 min on the public-repo runner; a CI summary step then failed the job (SIGPIPE) |
+| 10 | Summary step made report-only (`1afa74f`) | **gds, precheck and gl_test pass.** gds 2 h 21 min, precheck 1 h 3 min, gl_test 3 min |
+
+Run 8 step times on GitHub's 2-core runner: synthesis and placement 13 min, clock tree and
+post-CTS resizer 5 min, global routing with the two post-routing repairs 53 min, detailed
+routing 3 h 22 min, Magic DRC 1 h 19 min.
+
+Why the IMEM constraint is safe: a host write loads the word into `imem_wd_q` at edge k and
+pulses the row's clock-gate enable for cycle k, so the row's latches are open only in the high
+phase of cycle k+1. `imem_wd_q` is stable from edge k until the next write, at least one
+32-bit SPI word (more than 190 cycles) later. A latch input therefore never changes while the
+latch is open. The instruction leaves through the latch's GATE-to-Q arc, which stays fully
+timed into the lane.
+
+## 4. Four lanes
+
+Four lanes synthesise to 50.6% of the core with latch IMEM, but they do not route on three
+signal layers: Metal3 reached 97% in global routing and detailed routing failed. Three lanes
+cut wiring by about a quarter and route with Metal3 at 72%. The register map and the
+encodings keep a fourth lane slot, so a later chip with more routing could add it back without
+changing programs or host code.
+
+## 5. Pre-place-and-route synthesis (week 1)
+
+Yosys `synth` and ABC mapped to the `sg13cmos5l` typical library; area is the sum of cell
+areas. Reproduce with `python3 synth/area.py` (`--experiments` for the trims). Raw numbers are
+in `synth/area.json` and `synth/area_experiments.json`.
 
 | Block | Area (um2) | % of core | Cells | Flops | Latches |
 |---|---:|---:|---:|---:|---:|
-| Lane, flip-flop IMEM | 166,680 | 13.8 | 9,238 | 1,560 | 0 |
 | Lane, latch IMEM | 142,529 | 11.8 | 8,283 | 905 | 704 |
-| - IMEM 32 x 24, flip-flops | 63,807 | 5.3 | 3,192 | 768 | 0 |
+| Lane, flip-flop IMEM | 166,680 | 13.8 | 9,238 | 1,560 | 0 |
 | - IMEM 32 x 24, latches | 33,126 | 2.7 | 1,455 | 56 | 768 |
+| - IMEM 32 x 24, flip-flops | 63,807 | 5.3 | 3,192 | 768 | 0 |
 | - FIFO 4 x 32 (each lane has two) | 10,527 | 0.9 | 329 | 135 | 0 |
 | Glue: host port, global registers, input sync and filters, pin fabric | 47,878 | 4.0 | 3,178 | 425 | 0 |
-| **Chip, 4 lanes, flip-flop IMEM** | **710,739** | **58.8** | 40,131 | 6,665 | 0 |
-| **Chip, 4 lanes, latch IMEM** | **611,735** | **50.6** | 37,323 | 3,979 | 2,816 |
-| PicoRV32, minimal RV32E-style configuration | 88,585 | 7.3 | 4,682 | 938 | 0 |
-| SRAM macro 256 x 32 (1 KB) | 49,488 | 4.1 | macro | | |
-| SRAM macro 512 x 32 (2 KB) | 79,720 | 6.6 | macro | | |
+| PicoRV32, minimal RV32E-style configuration (not built) | 88,585 | 7.3 | 4,682 | 938 | 0 |
 
-Inside a lane (latch IMEM), the instruction memory is about 23%, the two FIFOs 15%, and the
-rest is the NCO and DPLL, coding chain, shifters, taps and configuration registers.
+The flow's synthesis of the final three-lane chip, with the clock gates, is 451,475 um2. Only
+704 of each lane's 768 IMEM latch bits survive synthesis: two of the 24 bits in each word are
+never read, so synthesis removes them.
 
-## 3. Area-saving experiments (one lane, latch IMEM)
-
-| Change | Lane area | Saving | Cost to the ISA |
-|---|---:|---:|---|
-| Baseline | 142,527 | | |
-| Configuration registers write-only | 140,258 | 1.6% | host can't read back configuration |
-| No second NCO bank | 140,065 | 1.7% | loses `cfg` bank switching (CAN FD data phase) |
-| One match register instead of two | 139,810 | 1.9% | `cmp 1` goes away |
-| All three together | 134,431 | 5.7% | all of the above |
-| IN/OUT shift 1 bit per instruction | 130,941 | 8.1% | multi-bit `in`/`out` take n instructions; breaks SPI and WS2812 timing |
-
-None of these trims is large. Four lanes with all three trims save about 32,000 um2 (2.7% of
-core). The single big lever is latch versus flip-flop instruction memory (about 25,000 um2 per
-lane, 8% of core for the chip).
-
-## 4. Configurations against the gate
-
-The RV32E option is PicoRV32 + an SRAM macro + about 25,000 um2 (estimate, not yet
-synthesised) for the bus bridge between the core, the host port and the lane registers.
-
-| Configuration | Area (um2) | % of core | Gate (65%) |
-|---|---:|---:|---|
-| 4 lanes, flip-flop IMEM, no core | 710,739 | 58.8 | pass |
-| 4 lanes, latch IMEM, no core | 611,735 | 50.6 | pass |
-| 4 lanes, latch IMEM, all trims, no core | 579,351 | 48.0 | pass |
-| 4 lanes, latch IMEM + core with 2 KB SRAM | ~805,000 | ~66.6 | **fail** |
-| 4 lanes, latch IMEM + core with 1 KB SRAM | ~775,000 | ~64.1 | marginal |
-| 4 lanes, latch IMEM, all trims + core with 1 KB SRAM | ~742,000 | ~61.5 | pass, little margin |
-| 3 lanes, latch IMEM + core with 2 KB SRAM | ~663,000 | ~54.8 | pass |
-
-SRAM macros also constrain placement: the 512 x 32 macro is 417 um wide in a 703 um tall core
-and needs a keep-out halo and power-strap connections, so real usage is worse than the table.
-
-## 5. Timing
-
-Logic-only critical path estimate for a lane (no wire load): 6.05 ns typical, 9.52 ns at the
-slow corner, against 16.67 ns at 60 MHz. Routing will add to this, but there is room.
-`src/config.json` still has the template's 20 ns `CLOCK_PERIOD`; it should be set to 16.6 ns
-for the first hardening run in week 2.
-
-## 6. Recommendation
-
-1. **Drop the on-chip core and keep four lanes.** It is the only option with real margin,
-   and the RP2350 on the demo board can run protocol logic over the host port. Spare area can
-   go into deeper lane instruction memory: CAN TX already uses 31 of 32 slots.
-2. **Start hardening with flip-flop IMEM** (58.8%). Switch to latches only if place and route
-   is too full: LibreLane's linter rejects inferred latches by default
-   (`LINTER_ERROR_ON_LATCH`), and latch timing needs extra STA care.
-3. Keep the three trims in reserve. They save little and each removes a feature.
+Area trims that were measured and kept in reserve (each saves under 2% of a lane): read-only
+configuration registers, dropping the second NCO bank, and one match register instead of two.

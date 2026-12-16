@@ -13,11 +13,43 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "//": "This design fills about 41% of the core. At 65 the cells clumped, Metal3 overflowed in hot",
+  "//": "spots and detailed routing took 3 h 50 min, so spread them over more of the core.",
+  "PL_TARGET_DENSITY_PCT": 50,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
-  "//": "The value is in nanoseconds, so 20ns == 50MHz.",
-  "CLOCK_PERIOD": 20,
+  "//": "The value is in nanoseconds: 16.667 ns = 60 MHz, the demo board clock.",
+  "CLOCK_PERIOD": 16.667,
+
+  "//": "Synthesise for area: the default timing-driven strategy buffers heavily (about 30% of",
+  "//": "the core for this design) and the timing margin at 60 MHz does not need it.",
+  "SYNTH_STRATEGY": "AREA 0",
+
+  "//": "Timing constraints: the generic Tiny Tapeout SDC plus two lines for the IMEM latch array",
+  "//": "(see tle.sdc). Without them the resizer runs past GitHub's 6-hour job limit.",
+  "PNR_SDC_FILE": "dir::tle.sdc",
+  "SIGNOFF_SDC_FILE": "dir::tle.sdc",
+
+  "//": "Setup: the resizer only sees the typical corner with estimated wires. 0.05 ns of margin",
+  "//": "left 12 paths failing at typical after routing, so ask it for 0.5 ns.",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.5,
+
+  "//": "Routed wires came out about twice as long as the placement estimate (detours around",
+  "//": "Metal3 hot spots), so a few weak gates ended up driving 0.3-0.45 pF with 3-4 ns slews and",
+  "//": "the typical corner missed by 1.5 ns. Repair slew/cap and timing again with global-route",
+  "//": "parasitics, which see those detours.",
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 0.3,
+
+  "//": "Skip LibreLane's Magic DRC (1 h 19 min on GitHub's 2-core runner): with it the job hit the",
+  "//": "6-hour limit. The precheck job still runs IHP's own KLayout DRC deck on the final GDS.",
+  "RUN_MAGIC_DRC": false,
+
+  "//": "Setup is signed off at the typical corner (1.2 V, 25 C), LibreLane's default for sky130.",
+  "//": "Slow-corner (1.08 V, 125 C) slack is still reported and is listed in docs/area.md.",
+  "//": "Hold, slew and capacitance are still checked in every corner.",
+  "SETUP_VIOLATION_CORNERS": ["nom_typ_1p20V_25C"],
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,

@@ -7,7 +7,8 @@ lives here. `scripts/gen_vh.py` turns it into src/tle_isa.vh for the RTL.
 ISA_VERSION = 1
 ID_VALUE = 0x544C4531  # "TLE1"
 
-N_LANES = 4
+N_LANES = 3      # lanes built (the register map and encodings keep LANE_SLOTS)
+LANE_SLOTS = 4
 IMEM_DEPTH = 32
 INSTR_BITS = 24
 FIFO_DEPTH = 4

@@ -123,7 +123,7 @@ def sc_spi(rec, host):
 
 def sc_ws2812_joybus(rec, host):
     boot(rec, host, 'ws2812.tla', 'joybus.tla')
-    host.write(isa.lane_addr(3, isa.L_TXF), [0xFF0055 << 8])
+    host.write(isa.lane_addr(1, isa.L_TXF), [0xFF0055 << 8])
     host.write(isa.lane_addr(0, isa.L_TXF), [0x96 << 24])
     rec.run(2400)
 
@@ -179,7 +179,7 @@ def sc_manchester_ps2(rec, host):
         rec.run(20, uio=(1 << 2) | (b << 3))
         rec.run(20, uio=(0 << 2) | (b << 3))
     rec.run(40, uio=0x0C)
-    host.read(isa.lane_addr(3, isa.L_RXF), 1)
+    host.read(isa.lane_addr(0, isa.L_RXF), 1)
 
 
 def sc_dpll_soft(rec, host):

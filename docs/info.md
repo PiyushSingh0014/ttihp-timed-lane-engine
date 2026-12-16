@@ -1,6 +1,6 @@
 ## How it works
 
-The Timed-Lane Engine is a reprogrammable protocol emulator. Four identical **lanes** each run
+The Timed-Lane Engine is a reprogrammable protocol emulator. Three identical **lanes** each run
 a small program (32 instructions of 24 bits) that drives and samples pins with exact timing.
 Unlike a plain PIO-style state machine, every lane has:
 

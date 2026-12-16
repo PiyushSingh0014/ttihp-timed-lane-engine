@@ -612,9 +612,17 @@ class Engine:
 
     # ------------------------------------------------------------- registers
     def _is_port(self, addr):
-        if isa.LANE_BASE <= addr < isa.LANE_BASE + isa.N_LANES * isa.LANE_STRIDE:
+        if isa.LANE_BASE <= addr < isa.LANE_BASE + isa.LANE_SLOTS * isa.LANE_STRIDE:
             return (addr - isa.LANE_BASE) % isa.LANE_STRIDE in (isa.L_TXF, isa.L_RXF)
         return False
+
+    @staticmethod
+    def _lane_index(addr, base, stride):
+        """Lane built at `addr` in a per-lane block, or None (outside, or a slot not built)."""
+        if base <= addr < base + isa.LANE_SLOTS * stride:
+            k = (addr - base) // stride
+            return k if k < isa.N_LANES else None
+        return None
 
     def read_reg(self, addr, pop=True):
         """Value returned for a host read of `addr`. With pop=True an RXF read pops."""
@@ -633,7 +641,7 @@ class Engine:
         if isa.G_PADCFG <= addr < isa.G_PADCFG + 4:
             k = 4 * (addr - isa.G_PADCFG)
             return sum(self.padcfg[k + i] << (8 * i) for i in range(4))
-        if isa.LANE_BASE <= addr < isa.LANE_BASE + isa.N_LANES * isa.LANE_STRIDE:
+        if self._lane_index(addr, isa.LANE_BASE, isa.LANE_STRIDE) is not None:
             ln = self.lanes[(addr - isa.LANE_BASE) // isa.LANE_STRIDE]
             off = (addr - isa.LANE_BASE) % isa.LANE_STRIDE
             if off in ln.cfg:
@@ -687,7 +695,7 @@ class Engine:
             k = 4 * (addr - isa.G_PADCFG)
             for i in range(4):
                 self.padcfg[k + i] = (data >> (8 * i)) & 0xFF
-        elif isa.LANE_BASE <= addr < isa.LANE_BASE + isa.N_LANES * isa.LANE_STRIDE:
+        elif self._lane_index(addr, isa.LANE_BASE, isa.LANE_STRIDE) is not None:
             ln = self.lanes[(addr - isa.LANE_BASE) // isa.LANE_STRIDE]
             off = (addr - isa.LANE_BASE) % isa.LANE_STRIDE
             if off in ln.cfg:
@@ -695,7 +703,7 @@ class Engine:
             elif off == isa.L_TXF:
                 if len(ln.txf) < isa.FIFO_DEPTH:
                     ln.txf.append(data)
-        elif isa.IMEM_BASE <= addr < isa.IMEM_BASE + isa.N_LANES * isa.IMEM_STRIDE:
+        elif self._lane_index(addr, isa.IMEM_BASE, isa.IMEM_STRIDE) is not None:
             ln = self.lanes[(addr - isa.IMEM_BASE) // isa.IMEM_STRIDE]
             ln.imem[(addr - isa.IMEM_BASE) % isa.IMEM_STRIDE] = data & M24
 
@@ -734,8 +742,11 @@ class Engine:
             cfg = self.padcfg[p]
             src, bit, mode = cfg & 7, (cfg >> 3) & 7, (cfg >> 6) & 3
             if src in (1, 2, 3, 4):
-                ln = self.lanes[src - 1]
-                v, e = (ln.lout >> bit) & 1, (ln.loe >> bit) & 1
+                if src - 1 < isa.N_LANES:
+                    ln = self.lanes[src - 1]
+                    v, e = (ln.lout >> bit) & 1, (ln.loe >> bit) & 1
+                else:
+                    v, e = 0, 0                 # lane slot not built
             elif src == 5:
                 v, e = (self.hgpio_out >> p) & 1, (self.hgpio_oe >> p) & 1
             elif src == 6:
