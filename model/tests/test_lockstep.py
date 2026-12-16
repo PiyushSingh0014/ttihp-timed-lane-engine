@@ -18,6 +18,7 @@ from tle import isa
 from tle.asm import assemble_file, assemble_text
 from tle.model import Engine
 
+from buses import I2cTarget, JtagTap, SwdTarget
 from host import SpiHost
 from refs import can_frame_bits, lsb_bits, uart_waveform, usb_crc16
 
@@ -327,11 +328,81 @@ def sc_stuff_ones6_nrzi(rec, host):
     stuff_scenario('nrzi', 6, 'ones')(rec, host)
 
 
+# ------------------------------------------------------------------ Phase D programs
+def run_loop(rec, host, n):
+    """Run n cycles with the host idle, the external bus model in host.loop stepping."""
+    for _ in range(n):
+        extra, uio = host.loop(*host.last)
+        host.last = rec.step(0x40 | extra, uio)
+
+
+def sc_i2c(rec, host):
+    from test_protocols import i2c_word
+    tgt = I2cTarget(0x50, stretch=150)
+
+    def bus(uo, uio, oe):
+        scl = 0 if (oe >> 1) & 1 or tgt.scl_low else 1
+        sda = 0 if oe & 1 or tgt.sda_low else 1
+        tgt.step(scl, sda)
+        return 0, sda | (scl << 1)
+    host.loop = bus
+    boot(rec, host, 'i2c_controller.tla')
+    txf = isa.lane_addr(0, isa.L_TXF)
+    rxf = isa.lane_addr(0, isa.L_RXF)
+    host.write(txf, [i2c_word(0xA0, start=True), i2c_word(0x30), i2c_word(0x6B, stop=True)])
+    run_loop(rec, host, 6000)
+    got = host.read(rxf, 3)                     # the RX FIFO holds 4 words: empty it first
+    host.write(txf, [i2c_word(0xA0, start=True), i2c_word(0x30),
+                     i2c_word(0xA1, start=True), i2c_word(ack=1, stop=True)])
+    run_loop(rec, host, 8000)
+    got += host.read(rxf, 4)
+    assert [w >> 1 for w in got] == [0xA0, 0x30, 0x6B, 0xA0, 0x30, 0xA1, 0x6B], got
+    assert tgt.mem[0x30] == 0x6B
+
+
+def sc_jtag(rec, host):
+    from test_protocols import jtag_reset, jtag_scan, jtag_words
+    tap = JtagTap(idcode=0x4BA00477)
+    host.loop = lambda uo, uio, oe: (tap.step(uo & 1, (uo >> 2) & 1, (uo >> 1) & 1), 0)
+    boot(rec, host, 'jtag.tla')
+    cyc, idx = jtag_scan(False, [0] * 32)
+    seq = jtag_reset() + cyc
+    words = jtag_words(seq)
+    assert len(words) <= 4
+    host.write(isa.lane_addr(0, isa.L_TXF), words)
+    run_loop(rec, host, len(words) * 16 * 60 + 200)
+    got = host.read(isa.lane_addr(0, isa.L_RXF), len(words))
+    tdo = [(w >> (16 + i)) & 1 for w in got for i in range(16)]
+    off = len(jtag_reset())
+    assert sum(tdo[off + i] << k for k, i in enumerate(idx)) == 0x4BA00477
+
+
+def sc_swd(rec, host):
+    from test_protocols import swd_line_reset, swd_read_cmds
+    tgt = SwdTarget(idcode=0x2BA01477)
+
+    def bus(uo, uio, oe):
+        host_oe = (oe >> 2) & 1
+        d = (uio >> 2) & 1 if host_oe else (1 if tgt.drive is None else tgt.drive)
+        tgt.step((uo >> 3) & 1, d)
+        return 0, d << 2
+    host.loop = bus
+    boot(rec, host, 'swd.tla')
+    words = swd_line_reset() + swd_read_cmds(0, 0x0)
+    txf = isa.lane_addr(1, isa.L_TXF)
+    for k, n in ((0, 1800), (4, 600), (8, 1400)):  # at most 4 words fit in the TX FIFO
+        host.write(txf, words[k:k + 4])
+        run_loop(rec, host, n)
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 3)
+    assert got[1] == 0x2BA01477, [hex(g) for g in got]
+
+
 SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_aborted_reads,
                                          sc_uart_rx_offset, sc_spi,
                                          sc_ws2812_joybus, sc_can, sc_usb, sc_manchester_ps2,
                                          sc_dpll_soft, sc_crc_rx, sc_registers,
-                                         sc_stuff_identical5, sc_stuff_ones6_nrzi)}
+                                         sc_stuff_identical5, sc_stuff_ones6_nrzi,
+                                         sc_i2c, sc_jtag, sc_swd)}
 
 
 # ------------------------------------------------------------------ runner

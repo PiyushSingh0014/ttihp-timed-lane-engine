@@ -6,11 +6,12 @@ A reprogrammable protocol-emulator ASIC for Tiny Tapeout (IHP 130 nm, 8x4 tiles)
 the Jane Street protocol-emulator competition. Three timed lanes run small programs with an
 NCO/DPLL timebase and a hardware coding chain (CRC, bit stuffing, NRZI, Manchester,
 differential, readback), so one chip can speak UART, SPI, I2C, CAN, low-speed USB, PS/2,
-WS2812, Joybus and protocols it was never designed for.
+WS2812, Joybus, JTAG, SWD and protocols it was never designed for.
 
 | Path | What |
 |---|---|
 | [`docs/isa.md`](docs/isa.md) | Instruction set and register map (v1) |
+| [`docs/protocols.md`](docs/protocols.md) | Each protocol program, its host interface and what it is tested against |
 | [`docs/area.md`](docs/area.md) | Area and timing after place and route |
 | [`docs/info.md`](docs/info.md) | Tiny Tapeout datasheet page |
 | `model/tle/` | `isa.py` (encodings, single source of truth), `model.py` (cycle-accurate golden model), `asm.py` (assembler) |
