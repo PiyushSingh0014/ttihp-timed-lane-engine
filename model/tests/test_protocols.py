@@ -565,9 +565,15 @@ def can_loopback(ident, data):
     tx = Fifo(eng, 0, words)
     col = PacketCollector(eng, 1, 4)
     uo, bus = 0xFF, []
-    for _ in range(60 * 130):
+    for cyc in range(60 * 130):
         tx.service()
         b = uo & (uo >> 1) & 1                             # bus = TX AND the receiver's ACK
+        if cyc < 16:
+            # A uo pad shows the lane pin's reset value 0 (dominant) until can_tx's first
+            # `set pins, 1`, and the receiver, started at the same clock, took that pulse
+            # for a start of frame. On a board the transceiver stays in standby until the
+            # lanes run (docs/protocols.md); model that by keeping the bus recessive.
+            b = 1
         bus.append(b)
         uo, _, _ = eng.step(ui_in=b)
         col.service()
@@ -584,8 +590,6 @@ def can_loopback(ident, data):
 
 
 def test_can_tx_to_rx_loopback():
-    # 0x2A5/DE AD BE has stuff bits that start a new run of five (a "cascade") and a stuff
-    # bit next to the data/CRC boundary; 0x123/01 02 03 has neither.
     for ident, data in [(0x2A5, [0xDE, 0xAD, 0xBE]), (0x123, [0x01, 0x02, 0x03])]:
         evt, packets, diag = can_loopback(ident, data)
         assert (evt >> 2) & 1 == 1 and (evt >> 3) & 1 == 0, diag   # sender saw our ACK

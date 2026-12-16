@@ -149,6 +149,12 @@ data and CRC bits as one MSB-first string, 32 per word, the last word holding th
 low bits (19 + 8 x DLC bits). Event flag 4 = frame received and acknowledged, 5 = CRC error.
 Error frames and overload frames are not generated.
 
+Start-up: `uo` pads come out of reset low, and a lane pin reads 0 until the program's first
+`set pins, 1`, so `uo0` of `can_tx` is dominant for a few clocks when the lane starts (and
+for the whole time before the program is loaded). Keep the CAN transceiver in standby until
+the lanes run. A receiver started at the same clock on the same bus takes that pulse for a
+start of frame; `test_can_tx_to_rx_loopback` models the standby by holding the bus recessive.
+
 `usb_ls_tx.tla` was changed to put the bus in J before enabling its drivers; before, the pads
 showed SE0 for up to one bit at start-up, which a receiver takes as a packet.
 
