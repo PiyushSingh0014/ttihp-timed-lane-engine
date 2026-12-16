@@ -18,6 +18,7 @@ WS2812, Joybus, JTAG, SWD and protocols it was never designed for.
 | `examples/` | Assembly programs for each protocol |
 | `src/` | RTL: `tt_um_piyushsingh0014_tle.v` (top), `tle_lane.v`, generated `.vh` headers |
 | `model/tests/` | pytest: protocol tests on the model, and lockstep RTL vs model on every pad, every cycle |
+| `model/tle/hostlib.py`, `host/micropython/` | Host library (PC and RP2350 MicroPython) with one driver class per protocol program |
 | `test/` | cocotb pin-level tests for the Tiny Tapeout flow |
 | `synth/area.py` | Yosys block synthesis and area report |
 

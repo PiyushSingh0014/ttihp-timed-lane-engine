@@ -150,3 +150,25 @@ Error frames and overload frames are not generated.
 
 `usb_ls_tx.tla` was changed to put the bus in J before enabling its drivers; before, the pads
 showed SE0 for up to one bit at start-up, which a receiver takes as a packet.
+
+## Host library (`model/tle/hostlib.py`)
+
+One plain-Python file that runs both on a PC and, under MicroPython, on the RP2350 of the
+Tiny Tapeout demo board. `Tle(port)` loads assembler images (`load()` returns the merged pad
+routes so several programs can share the chip), starts and stops lanes, and moves FIFO words
+(`send()` keeps draining RX while it waits for TX room, so a lane never stalls). On top of it
+there is one class per program: `Uart`, `I2c` (raises `Nack`), `Jtag`, `Swd` (checks ACK and
+parity), `SpiTarget`, `Ps2Host`, `OneWire`, `NecTx`, `UsbLsRx`, `Can`, plus helpers for the
+blind programs (`dshot_frame`, `sent_frame_pulses`, `wiegand26_decode`).
+
+A port is anything with `write(addr, words)`, `read(addr, n)` and `idle()`:
+
+- `tle.modelport.ModelPort(Engine(), bus)` drives the golden model with zero-time register
+  access; `bus(uo, uio, oe)` returns the pad inputs (the device models in
+  `model/tests/buses.py` fit here).
+- `tle.modelport.PinPort` does the same through the chip's real 4-pin SPI host port, bit by
+  bit, as the board does.
+- `host/micropython/tle_rp2350.py` `SpiPort` drives the real chip; see
+  `host/micropython/README.md`.
+
+`model/tests/test_hostlib.py` runs every class against the device models.
