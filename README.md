@@ -13,11 +13,13 @@ WS2812, Joybus, JTAG, SWD and protocols it was never designed for.
 | [`docs/isa.md`](docs/isa.md) | Instruction set and register map (v1) |
 | [`docs/protocols.md`](docs/protocols.md) | Each protocol program, its host interface and what it is tested against |
 | [`docs/area.md`](docs/area.md) | Area and timing after place and route |
+| [`docs/verification.md`](docs/verification.md) | How it is verified: lockstep, golden waveforms, formal proofs, planted bugs, coverage |
 | [`docs/info.md`](docs/info.md) | Tiny Tapeout datasheet page |
 | `model/tle/` | `isa.py` (encodings, single source of truth), `model.py` (cycle-accurate golden model), `asm.py` (assembler) |
 | `examples/` | Assembly programs for each protocol |
 | `src/` | RTL: `tt_um_piyushsingh0014_tle.v` (top), `tle_lane.v`, generated `.vh` headers |
-| `model/tests/` | pytest: protocol tests on the model, and lockstep RTL vs model on every pad, every cycle |
+| `model/tests/` | pytest: protocol tests on the model, lockstep RTL vs model on every pad, every cycle, golden waveforms; coverage report |
+| `formal/` | SymbiYosys proofs (FIFOs, bit stuffing, CRC, pad safety) and the planted-bug check |
 | `model/tle/hostlib.py`, `host/micropython/` | Host library (PC and RP2350 MicroPython) with one driver class per protocol program |
 | `test/` | cocotb pin-level tests for the Tiny Tapeout flow |
 | `synth/area.py` | Yosys block synthesis and area report |
@@ -30,6 +32,8 @@ python -m pytest -q                              # model, lockstep RTL vs model 
 PYTHONPATH=. python -m tle.asm ../examples/can_tx.tla -l   # assemble and list a program
 cd ../test && make                               # cocotb tests
 python3 ../synth/area.py                         # area report (needs yosys)
+python3 ../formal/run_formal.py                  # formal proofs (pip install yowasp-yosys z3-solver)
+python tests/coverage_report.py                  # coverage of the lockstep stimulus (from model/)
 python3 ../scripts/gen_vh.py                     # regenerate src/*.vh after editing isa.py
 ```
 
