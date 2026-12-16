@@ -555,20 +555,39 @@ def test_can_rx_reference_frames_with_ack():
     assert [bus[a] for a in acks] == [0, 0, 0, 1]        # ACK only for good CRCs
 
 
-def test_can_tx_to_rx_loopback():
-    eng = boot('can_tx.tla', 'can_rx.tla')              # TX on lane 0, RX on lane 1
-    ident, data = 0x2A5, [0xDE, 0xAD, 0xBE]
+def can_loopback(ident, data):
+    """can_tx (lane 0) -> bus -> can_rx (lane 1). Returns (evt, packets, diagnosis)."""
+    eng = boot('can_tx.tla', 'can_rx.tla')
     raw = can_frame_bits(ident, data)
     padded = raw + [0] * (-len(raw) % 32)
     words = [(len(raw) - 1) << 16] + [int(''.join(map(str, padded[k:k + 32])), 2)
                                       for k in range(0, len(padded), 32)]
     tx = Fifo(eng, 0, words)
     col = PacketCollector(eng, 1, 4)
-    uo = 0xFF
+    uo, bus = 0xFF, []
     for _ in range(60 * 130):
         tx.service()
-        uo, _, _ = eng.step(ui_in=uo & (uo >> 1) & 1)   # bus = TX AND the receiver's ACK
+        b = uo & (uo >> 1) & 1                             # bus = TX AND the receiver's ACK
+        bus.append(b)
+        uo, _, _ = eng.step(ui_in=b)
         col.service()
-    assert (eng.evt >> 2) & 1 == 1 and (eng.evt >> 3) & 1 == 0   # sender saw our ACK
-    assert len(col.packets) == 1
-    assert can_rx_bits(col.packets[0], len(data)) == can_body(ident, data)
+    # what went over the wire, sampled at bit centres, against the reference stuffer
+    sof = next(i for i in range(10, len(bus)) if bus[i - 1] and not bus[i])
+    want = stuff(can_body(ident, data), 5, True)
+    got = [bus[int(sof + (k + 0.5) * 60)] for k in range(len(want))]
+    diff = next((k for k in range(len(want)) if got[k] != want[k]), None)
+    diag = ('id 0x%03x evt 0x%02x wire %s\n want %s\n got  %s\n rx words %s'
+            % (ident, eng.evt, 'OK' if diff is None else 'differs at bit %d' % diff,
+               ''.join(map(str, want)), ''.join(map(str, got)),
+               [hex(w) for p in col.packets + [col.fifo.rx] for w in p]))
+    return eng.evt, col.packets, diag
+
+
+def test_can_tx_to_rx_loopback():
+    # 0x2A5/DE AD BE has stuff bits that start a new run of five (a "cascade") and a stuff
+    # bit next to the data/CRC boundary; 0x123/01 02 03 has neither.
+    for ident, data in [(0x2A5, [0xDE, 0xAD, 0xBE]), (0x123, [0x01, 0x02, 0x03])]:
+        evt, packets, diag = can_loopback(ident, data)
+        assert (evt >> 2) & 1 == 1 and (evt >> 3) & 1 == 0, diag   # sender saw our ACK
+        assert len(packets) == 1, diag
+        assert can_rx_bits(packets[0], len(data)) == can_body(ident, data), diag
