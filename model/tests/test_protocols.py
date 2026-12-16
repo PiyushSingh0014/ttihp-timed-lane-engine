@@ -7,8 +7,11 @@ from tle import isa
 from tle.asm import assemble_file
 from tle.model import Engine
 
+import pytest
+
 from buses import (I2cTarget, JtagTap, OneWireDevice, Ps2Device, SwdTarget, crc8_maxim,
-                   nec_decode, parity, spi_controller_wave)
+                   nec_decode, parity, spi_controller_wave, usb_ls_waveform)
+from refs import can_frame_bits, crc_bits, lsb_bits, stuff, usb_crc16
 from test_examples import EX, boot
 
 
@@ -430,3 +433,137 @@ def test_nec_ir_tx():
     assert 37000 <= carrier <= 39000
     highs = pulses(wave, 1)
     assert all(12 <= h <= 15 for h in highs)            # 50% duty carrier (13.2 us halves)
+
+
+# =========================================================================== USB LS receive
+def usb_rx_decode(words):
+    """Bits of one packet (SYNC..CRC) from the RX words of usb_ls_rx, status word last."""
+    nbits = 0xFFFF - (words[-1] & 0xFFFF)
+    total = nbits + 1                                   # plus the SE0 sample
+    data = words[:-1]
+    assert len(data) == total // 32 + 1, (len(data), nbits)
+    bits = [(w >> i) & 1 for w in data[:-1] for i in range(32)]
+    rem = total % 32
+    bits += [(data[-1] >> (32 - rem + i)) & 1 for i in range(rem)]
+    return bits[:nbits]
+
+
+class PacketCollector:
+    """Drains a lane's RX FIFO; when event flag `flag` rises, closes one packet."""
+
+    def __init__(self, eng, lane, flag):
+        self.fifo = Fifo(eng, lane)
+        self.eng, self.flag = eng, flag
+        self.packets = []
+
+    def service(self):
+        self.fifo.service()
+        if (self.eng.evt >> self.flag) & 1:
+            self.packets.append(self.fifo.rx)
+            self.fifo.rx = []
+            self.eng.write_reg(isa.G_EVT, self.eng.evt & ~(1 << self.flag))
+
+
+def usb_data_packet(payload, pid=0xC3):
+    crc = usb_crc16(payload)
+    return [pid] + list(payload) + [crc & 0xFF, crc >> 8]
+
+
+@pytest.mark.parametrize('ppm', [-15000, 0, 15000])   # USB low speed allows +/-1.5%
+def test_usb_ls_rx_reference_packets(ppm):
+    eng = boot('usb_ls_rx.tla')
+    pkts = [usb_data_packet([0x01, 0xFF, 0xFF, 0x7E, 0x00, 0x80]), [0xD2]]   # DATA0, ACK
+    col = PacketCollector(eng, 0, 0)
+    for dm, dp in usb_ls_waveform(pkts, 40 * (1 + ppm / 1e6)):
+        eng.step(uio_in=dm | (dp << 1))
+        col.service()
+    assert [usb_rx_decode(w) for w in col.packets] == [lsb_bits([0x80] + p) for p in pkts]
+
+
+def test_usb_ls_tx_to_rx_loopback():
+    eng = boot('usb_ls_tx.tla', 'usb_ls_rx.tla')        # TX on lane 1, RX on lane 0
+    pkt = usb_data_packet([0xFF, 0xFF, 0xFF, 0x12])
+    bits = lsb_bits([0x80] + pkt)
+    words = [len(bits) - 1] + [sum(b << i for i, b in enumerate(bits[k:k + 32]))
+                               for k in range(0, len(bits), 32)]
+    tx = Fifo(eng, 1, words)
+    col = PacketCollector(eng, 0, 0)
+    uio, oe = 0, 0
+    for _ in range(40 * (len(bits) + 40)):
+        tx.service()
+        line = (uio & oe & 3) | (~oe & 1)               # D- pulled up when nobody drives
+        _, uio, oe = eng.step(uio_in=line)
+        col.service()
+    assert [usb_rx_decode(w) for w in col.packets] == [bits]
+
+
+# =========================================================================== CAN receive
+def can_rx_bits(words, dlc):
+    """The bit string SOF..CRC from the RX words of one can_rx frame."""
+    n = 19 + 8 * dlc
+    bits = [(words[0] >> (14 - i)) & 1 for i in range(15)]
+    rest = words[1:]
+    assert len(rest) == n // 32 + 1, (len(rest), dlc)
+    for w in rest[:-1]:
+        bits += [(w >> (31 - i)) & 1 for i in range(32)]
+    r = n % 32
+    bits += [(rest[-1] >> (r - 1 - i)) & 1 for i in range(r)]
+    return bits
+
+
+def can_body(ident, data, corrupt=False):
+    body = can_frame_bits(ident, data)
+    crc = crc_bits(body, 0x4599, 15)
+    if corrupt:
+        crc ^= 1 << 3
+    return body + [(crc >> (14 - i)) & 1 for i in range(15)]
+
+
+def test_can_rx_reference_frames_with_ack():
+    frames = [(0x123, [0xAB, 0xCD], False), (0x7FF, [], False),
+              (0x055, list(range(1, 9)), False), (0x321, [0x11], True)]
+    cpb = 60 * 1.01                                     # sender 1% slow
+    wave, acks, acc = [1] * 200, [], 0.0
+    for ident, data, bad in frames:
+        line = stuff(can_body(ident, data, bad), 5, True)
+        line += [1, 1, 1] + [1] * 7 + [1] * 3           # CRC delim, ACK slot, ACK delim, EOF, IFS
+        sof = len(wave)
+        for b in line:
+            acc += cpb
+            n = int(acc)
+            acc -= n
+            wave += [b] * n
+        acks.append(int(sof + (len(line) - 12 + 0.5) * cpb))   # middle of the ACK slot
+    eng = boot('can_rx.tla')
+    col = PacketCollector(eng, 1, 4)
+    bus, uo = [], 0
+    for v in wave:
+        b = v & (uo >> 1) & 1                            # the receiver's ACK joins the bus
+        uo, _, _ = eng.step(ui_in=b)
+        bus.append(b)
+        col.service()
+    assert eng.evt >> 5 & 1 == 1                         # the corrupted frame was refused
+    good = [f for f in frames if not f[2]]
+    assert len(col.packets) == len(good)
+    for words, (ident, data, _) in zip(col.packets, good):
+        assert can_rx_bits(words, len(data)) == can_body(ident, data)
+    assert [bus[a] for a in acks] == [0, 0, 0, 1]        # ACK only for good CRCs
+
+
+def test_can_tx_to_rx_loopback():
+    eng = boot('can_tx.tla', 'can_rx.tla')              # TX on lane 0, RX on lane 1
+    ident, data = 0x2A5, [0xDE, 0xAD, 0xBE]
+    raw = can_frame_bits(ident, data)
+    padded = raw + [0] * (-len(raw) % 32)
+    words = [(len(raw) - 1) << 16] + [int(''.join(map(str, padded[k:k + 32])), 2)
+                                      for k in range(0, len(padded), 32)]
+    tx = Fifo(eng, 0, words)
+    col = PacketCollector(eng, 1, 4)
+    uo = 0xFF
+    for _ in range(60 * 130):
+        tx.service()
+        uo, _, _ = eng.step(ui_in=uo & (uo >> 1) & 1)   # bus = TX AND the receiver's ACK
+        col.service()
+    assert (eng.evt >> 2) & 1 == 1 and (eng.evt >> 3) & 1 == 0   # sender saw our ACK
+    assert len(col.packets) == 1
+    assert can_rx_bits(col.packets[0], len(data)) == can_body(ident, data)

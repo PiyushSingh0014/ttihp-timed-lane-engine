@@ -447,13 +447,44 @@ def sc_onewire(rec, host):
     assert got[0] >> 31 == 0 and [g >> 24 for g in got[1:]] == [0x33, OW_ROM[0], OW_ROM[1]]
 
 
+def sc_usb_tx_rx(rec, host):
+    from test_protocols import usb_data_packet, usb_rx_decode
+    host.loop = lambda uo, uio, oe: (0, (uio & oe & 3) | (~oe & 1))   # D- pull-up
+    boot(rec, host, 'usb_ls_tx.tla', 'usb_ls_rx.tla')
+    bits = lsb_bits([0x80] + usb_data_packet([0xFF, 0xFF, 0x3C]))
+    words = [len(bits) - 1] + [sum(b << i for i, b in enumerate(bits[k:k + 32]))
+                               for k in range(0, len(bits), 32)]
+    host.write(isa.lane_addr(1, isa.L_TXF), words)
+    run_loop(rec, host, 40 * (len(bits) + 20))
+    st = host.read(isa.lane_addr(0, isa.L_FSTAT), 1)[0]
+    got = host.read(isa.lane_addr(0, isa.L_RXF), (st >> 4) & 7)
+    assert usb_rx_decode(got) == bits
+
+
+def sc_can_tx_rx(rec, host):
+    from test_protocols import can_body, can_rx_bits
+    host.loop = lambda uo, uio, oe: (uo & (uo >> 1) & 1, 0)   # bus = TX AND the ACK
+    boot(rec, host, 'can_tx.tla', 'can_rx.tla')
+    raw = can_frame_bits(0x0F0, [0x5A])
+    padded = raw + [0] * (-len(raw) % 32)
+    words = [(len(raw) - 1) << 16] + [int(''.join(map(str, padded[k:k + 32])), 2)
+                                      for k in range(0, len(padded), 32)]
+    host.write(isa.lane_addr(0, isa.L_TXF), words)
+    run_loop(rec, host, 60 * 75)
+    evt = host.read(isa.G_EVT, 1)[0]
+    assert evt & 0x3E == 0x14, hex(evt)                # sent + ACK seen, received OK
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 2)
+    assert can_rx_bits(got, 1) == can_body(0x0F0, [0x5A])
+
+
 SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_aborted_reads,
                                          sc_uart_rx_offset, sc_spi,
                                          sc_ws2812_joybus, sc_can, sc_usb, sc_manchester_ps2,
                                          sc_dpll_soft, sc_crc_rx, sc_registers,
                                          sc_stuff_identical5, sc_stuff_ones6_nrzi,
                                          sc_i2c, sc_jtag, sc_swd, sc_spi_target,
-                                         sc_ps2_host_tx, sc_onewire)}
+                                         sc_ps2_host_tx, sc_onewire, sc_usb_tx_rx,
+                                         sc_can_tx_rx)}
 
 
 # ------------------------------------------------------------------ runner

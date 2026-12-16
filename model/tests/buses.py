@@ -518,3 +518,36 @@ def nec_decode(wave, cycles_per_us):
     assert near(marks[33], 562.5, 0.25)
     by = [sum(bits[8 * j + i] << i for i in range(8)) for j in range(4)]
     return by[0], by[1], by[2], by[3], carrier
+
+
+# --------------------------------------------------------------------------- USB low speed
+def usb_ls_waveform(packets, cycles_per_bit=40.0, gap_bits=8):
+    """D- and D+ levels, one pair per clock, for low-speed packets. Each packet is a list of
+    bytes from the PID on; SYNC is added. NRZI (a 0 toggles the line), a 0 stuffed after six
+    1s, an SE0 end-of-packet of two bit times, then J. Low speed idles in J (D- high)."""
+    out, acc = [], 0.0
+
+    def emit(dm, dp, nbits=1):
+        nonlocal acc
+        acc += nbits * cycles_per_bit
+        n = int(acc)
+        acc -= n
+        out.extend([(dm, dp)] * n)
+    emit(1, 0, gap_bits)
+    for pkt in packets:
+        bits = [(b >> i) & 1 for b in [0x80] + list(pkt) for i in range(8)]
+        stuffed, run = [], 0
+        for b in bits:
+            stuffed.append(b)
+            run = run + 1 if b else 0
+            if run == 6:
+                stuffed.append(0)
+                run = 0
+        level = 1
+        for b in stuffed:
+            if b == 0:
+                level ^= 1
+            emit(level, 1 - level)
+        emit(0, 0, 2)
+        emit(1, 0, gap_bits)
+    return out

@@ -26,6 +26,8 @@ what the host library sends and receives.
 | `ps2_host_tx` | 0 | uio2 CLK, uio3 DATA (open drain) | 1 per byte | PS/2 device model (inhibit, request-to-send, ACK) |
 | `onewire` | 1 | uio4 (open drain) | 1 per reset or byte | DS18B20-like device: presence, READ ROM, scratchpad, CRC-8 |
 | `nec_ir_tx` | 2 | uo6 (IR LED) | 1 per frame | NEC decoder working from the carrier bursts |
+| `usb_ls_rx` | 0 | uio0 D-, uio1 D+ | packet bits + status | reference NRZI/stuffing encoder at ±1.5%, and `usb_ls_tx` loopback |
+| `can_rx` | 1 | ui0 RX, uo1 TX (ACK) | header + bit string | reference frames at 1% clock error, DLC 0/2/8, bad CRC; `can_tx` loopback |
 
 ## I2C controller (`i2c_controller.tla`)
 
@@ -119,3 +121,31 @@ Drives an IR LED on `uo6` with the 38 kHz carrier made by the lane itself (one t
 carrier period), so no external modulator is needed. NEC unit = 21 carrier periods
 (552.6 us). TX word: the 32 frame bits, bit 0 first: `address | ~address << 8 | command << 16
 | ~command << 24`. The test decodes the frame from the carrier bursts alone.
+
+## USB low-speed receiver (`usb_ls_rx.tla`)
+
+Listens on the same pads as `usb_ls_tx.tla`. The coding chain decodes NRZI and drops stuffed
+bits; the NCO hard-syncs on the first SYNC edge and the DPLL follows every edge after it, so
+a sender off by ±1.5% (the USB low-speed limit) is received correctly. SE0 is seen through
+the taps: taps 2-7 select a source that always reads 0, so `mov x, pins` is zero only when
+both D- and D+ are low.
+
+RX words per packet: the bits from SYNC to the CRC, 32 per word, first bit in bit 0; then a
+word with the remaining bits at the top; then a status word whose `[15:0]` is
+`0xFFFF - bits`. The last data word carries one extra bit (the SE0 sample), so it holds
+`(bits + 1) % 32` bits. Event flag 0 is set after the status word.
+
+## CAN receiver with ACK (`can_rx.tla`)
+
+A classic CAN 2.0A node (11-bit ID, DLC 0-8). The NCO hard-syncs on the start-of-frame edge
+and resynchronises (SJW 15%) on every recessive-to-dominant edge. The coding chain removes
+stuffed bits and checks CRC-15; when the CRC is right the lane drives the ACK slot dominant on
+`uo1`. The program uses all 32 instruction slots.
+
+RX words per frame: word 0 holds the 15 bits SOF, ID, RTR, IDE, r0 in `[14:0]`; then the DLC,
+data and CRC bits as one MSB-first string, 32 per word, the last word holding the rest in its
+low bits (19 + 8 x DLC bits). Event flag 4 = frame received and acknowledged, 5 = CRC error.
+Error frames and overload frames are not generated.
+
+`usb_ls_tx.tla` was changed to put the bus in J before enabling its drivers; before, the pads
+showed SE0 for up to one bit at start-up, which a receiver takes as a packet.
