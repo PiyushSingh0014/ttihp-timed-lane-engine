@@ -1,12 +1,15 @@
 # Area and timing report
 
 **Verdict: the three-lane engine places, routes and meets timing at 60 MHz in the typical
-corner on the Tiny Tapeout IHP 8x4 slot.** The LibreLane flow completes with zero routing DRC,
-Magic DRC, LVS and antenna errors and no hold violations in any corner. Cells cover 48% of the
-core (37.4% before place and route). Four lanes did not route (section 4).
+corner on the Tiny Tapeout IHP 8x4 slot, and passes the Tiny Tapeout precheck and the
+gate-level test.** The LibreLane flow completes with zero LVS and antenna errors and no hold
+violations in any corner. Cells cover 48% of the core (37.4% before place and route). Four
+lanes did not route (section 4).
 
-Numbers below are from the GitHub Actions GDS run of commit `02316dd` (6 December 2026,
-LibreLane 3.1.0.dev8, `ttihp27a` action), read from the run's log. Pre-place-and-route
+Timing numbers in section 2 are from GitHub Actions run 49768794912 of commit `1afa74f`
+(16 December 2026, LibreLane 3.1.0rc1, `ttihp27a` action): gds, precheck and gl_test all
+passed. Section 1 is from the earlier run of `02316dd` (LibreLane 3.1.0.dev8); the two place
+the same netlist and differ by under 1% in area and wire length. Pre-place-and-route
 synthesis estimates are in section 5 and come from `python3 synth/area.py`.
 
 ## 1. Final design
@@ -36,12 +39,13 @@ at the typical corner, and hold, slew and capacitance in all corners.
 
 | Corner | Setup worst slack | Setup failing endpoints | Clock limit (about) | Hold worst slack |
 |---|---:|---:|---:|---:|
-| Typical, 1.20 V, 25 C | +1.71 ns | 0 | 67 MHz | +0.24 ns |
-| Slow, 1.08 V, 125 C | -7.19 ns | 1,220 | 42 MHz | +0.59 ns |
-| Fast, 1.32 V, -40 C | +6.74 ns | 0 | 100 MHz | +0.03 ns |
+| Typical, 1.20 V, 25 C | +2.98 ns | 0 | 73 MHz | +0.28 ns |
+| Slow, 1.08 V, 125 C | -5.23 ns | 972 | 46 MHz | +0.60 ns |
+| Fast, 1.32 V, -40 C | +7.81 ns | 0 | 113 MHz | +0.08 ns |
 
 At room temperature and nominal supply the chip should run at the demo board's 60 MHz with
-about 10% margin. A hot, low-voltage worst case is good to about 42 MHz.
+about 18% margin. A hot, low-voltage worst case is good to about 46 MHz. (Run of `02316dd` with
+LibreLane 3.1.0.dev8: typical +1.71 ns, slow -7.19 ns.)
 
 The slow-corner critical path starts at the input filter enable register (`FILT`), goes
 through the pad filter select into a lane's tap multiplexers and on through the lane's
@@ -65,7 +69,8 @@ before the lanes (one cycle of extra input latency, so the model and ISA timing 
 | 6 | `src/tle.sdc`: latch D inputs are false paths (section 2) | Resizer 1 min; whole flow 5 h 36 min, DRC/LVS clean; setup failed at typical (12 endpoints) |
 | 7 | Target density 65 -> 50, resizer setup margin 0.5 ns | 4 h 34 min; typical setup -1.47 ns: weak gates on nets routed twice as long as estimated |
 | 8 | Slew, capacitance and timing repair after global routing | Flow complete, typical setup +1.71 ns. GitHub stopped the job at 6 h while it rendered the preview image |
-| 9 | Magic DRC step off (the precheck job runs IHP's KLayout DRC deck on the GDS) | expected ~4 h 40 min |
+| 9 | Magic DRC step off (the precheck job runs IHP's KLayout DRC deck on the GDS) | Flow passed in 2 h 24 min on the public-repo runner; a CI summary step then failed the job (SIGPIPE) |
+| 10 | Summary step made report-only (`1afa74f`) | **gds, precheck and gl_test pass.** gds 2 h 21 min, precheck 1 h 3 min, gl_test 3 min |
 
 Run 8 step times on GitHub's 2-core runner: synthesis and placement 13 min, clock tree and
 post-CTS resizer 5 min, global routing with the two post-routing repairs 53 min, detailed
