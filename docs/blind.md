@@ -54,12 +54,16 @@ None of these stopped the protocol from working; each moved a small job to the h
 
 ## Results
 
-The tests run in R2 (`model/tests/test_blind.py` on the golden model and the
-`blind_dshot_wiegand` lockstep scenario on the RTL). Results are recorded here after the
-first run on the person's PC.
+The tests ran in R2 on the person's PC on 2026-12-16 (commit a0210c8):
+`model/tests/test_blind.py` on the golden model and the `blind_dshot_wiegand` lockstep
+scenario, which checks the RTL against the model on every pad, every clock.
 
 | Protocol | Model test | RTL lockstep | Notes |
 |---|---|---|---|
-| DShot600 | pending R2 | pending R2 | |
-| SENT | pending R2 | (model only) | |
-| Wiegand 26 | pending R2 | pending R2 | |
+| DShot600 | pass, first run | pass, first run | no change needed after writing from the docs |
+| SENT | pass, first run | (model only) | no change needed |
+| Wiegand 26 | pass, first run | pass, first run | no change needed |
+
+All three programs worked the first time they ran, with no fixes. The 3 failures in the
+same R2 run were in other Phase D tests (an I2C host-driver race, an SPI test set-up and a
+CAN test start-up pulse), not in the blind programs.
