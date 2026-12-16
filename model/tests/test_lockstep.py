@@ -18,7 +18,8 @@ from tle import isa
 from tle.asm import assemble_file, assemble_text
 from tle.model import Engine
 
-from buses import I2cTarget, JtagTap, SwdTarget
+from buses import (I2cTarget, JtagTap, OneWireDevice, Ps2Device, SwdTarget,
+                   spi_controller_wave)
 from host import SpiHost
 from refs import can_frame_bits, lsb_bits, uart_waveform, usb_crc16
 
@@ -50,15 +51,15 @@ class Recorder:
         return o
 
 
-def lane_words(fname):
-    return assemble_file(os.path.join(EX, fname))
+def lane_words(fname, clock_hz=60e6):
+    return assemble_file(os.path.join(EX, fname), clock_hz)
 
 
-def boot(rec, host, *names):
+def boot(rec, host, *names, clock_hz=60e6):
     pads = {}
     mask = 0
     for nm in names:
-        img = lane_words(nm)
+        img = lane_words(nm, clock_hz)
         host.load(img, start=False, merge_pads=pads)
         for a, d in img['writes']:
             if isa.G_PADCFG <= a < isa.G_PADCFG + 4:
@@ -397,12 +398,62 @@ def sc_swd(rec, host):
     assert got[1] == 0x2BA01477, [hex(g) for g in got]
 
 
+def sc_spi_target(rec, host):
+    host.ui_extra = 0x08                                 # CS_n high while the host loads
+    boot(rec, host, 'spi_target.tla')
+    host.write(isa.lane_addr(2, isa.L_TXF), [0xA5 << 24, 0x3C << 24])
+    wave, rises = spi_controller_wave([[0x12, 0x34], [(0x0F, 3)], [0x77]])
+    miso = []
+    for cs, sck, mosi in wave:
+        uo = rec.step(0x40 | (sck << 2) | (cs << 3) | (mosi << 4), 0)[0]
+        miso.append((uo >> 5) & 1)
+    got = host.read(isa.lane_addr(2, isa.L_RXF), 3)
+    assert [g & 0xFF for g in got] == [0x12, 0x34, 0x77], got
+    bits = [miso[r[0]] for r in rises[:16]]
+    assert bits == [(0xA5 >> (7 - i)) & 1 for i in range(8)] + [(0x3C >> (7 - i)) & 1
+                                                               for i in range(8)]
+
+
+def sc_ps2_host_tx(rec, host):
+    from test_protocols import ps2_odd_parity
+    dev = Ps2Device(half=30, inhibit=590, start_delay=50)
+
+    def bus(uo, uio, oe):
+        clk = 0 if (oe >> 2) & 1 or dev.clk_low else 1
+        data = 0 if (oe >> 3) & 1 or dev.data_low else 1
+        dev.step(clk, data)
+        return 0, (clk << 2) | (data << 3)
+    host.loop = bus
+    boot(rec, host, 'ps2_host_tx.tla', clock_hz=6e6)
+    host.write(isa.lane_addr(0, isa.L_TXF), [0xF4 | (ps2_odd_parity(0xF4) << 8)])
+    run_loop(rec, host, 3200)
+    assert dev.log == [('RX', 0xF4, True, True)], dev.log
+    assert host.read(isa.lane_addr(0, isa.L_RXF), 1)[0] >> 31 == 0
+
+
+def sc_onewire(rec, host):
+    from test_protocols import OW_ROM, ow_byte
+    dev = OneWireDevice(OW_ROM, cycles_per_us=6)
+
+    def bus(uo, uio, oe):
+        line = 0 if (oe >> 4) & 1 or dev.low else 1
+        dev.step(line)
+        return 0, line << 4
+    host.loop = bus
+    boot(rec, host, 'onewire.tla', clock_hz=6e6)
+    host.write(isa.lane_addr(1, isa.L_TXF), [1, ow_byte(0x33), ow_byte(0xFF), ow_byte(0xFF)])
+    run_loop(rec, host, 17000)
+    got = host.read(isa.lane_addr(1, isa.L_RXF), 4)
+    assert got[0] >> 31 == 0 and [g >> 24 for g in got[1:]] == [0x33, OW_ROM[0], OW_ROM[1]]
+
+
 SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_aborted_reads,
                                          sc_uart_rx_offset, sc_spi,
                                          sc_ws2812_joybus, sc_can, sc_usb, sc_manchester_ps2,
                                          sc_dpll_soft, sc_crc_rx, sc_registers,
                                          sc_stuff_identical5, sc_stuff_ones6_nrzi,
-                                         sc_i2c, sc_jtag, sc_swd)}
+                                         sc_i2c, sc_jtag, sc_swd, sc_spi_target,
+                                         sc_ps2_host_tx, sc_onewire)}
 
 
 # ------------------------------------------------------------------ runner

@@ -1,12 +1,26 @@
 """Phase D protocol programs, run on the golden model against the independent device
 models in tests/buses.py (and reference encoders in tests/refs.py)."""
 
-import pytest
+import os
 
 from tle import isa
+from tle.asm import assemble_file
+from tle.model import Engine
 
-from buses import I2cTarget, JtagTap, SwdTarget, parity
-from test_examples import boot
+from buses import (I2cTarget, JtagTap, OneWireDevice, Ps2Device, SwdTarget, crc8_maxim,
+                   nec_decode, parity, spi_controller_wave)
+from test_examples import EX, boot
+
+
+def boot_at(name, clock_hz):
+    """Like boot(), with the program's tick rates computed for another clock frequency, so
+    that slow protocols simulate in fewer cycles. Lane programs only count ticks, so the
+    behaviour in ticks is the same as at 60 MHz."""
+    img = assemble_file(os.path.join(EX, name), clock_hz)
+    eng = Engine()
+    eng.load(img)
+    eng.write_reg(*img['start'])
+    return eng
 
 
 class Fifo:
@@ -276,3 +290,143 @@ def test_swd_bad_parity_is_refused():
     rx, _ = swd_run(swd_line_reset() + bad + swd_w(8, 0), tgt, 1)
     assert tgt.log[-1] == ('W', 0, 0x4, 0x50000000, False)
     assert tgt.ctrl == 0
+
+
+# =========================================================================== SPI target
+def spi_target_run(transactions, replies):
+    eng = boot('spi_target.tla')
+    fifo = Fifo(eng, 2, [r << 24 for r in replies])
+    fifo.service()                                      # replies queued before any edge
+    wave, rises = spi_controller_wave(transactions)
+    at = {r[0]: r[1:] for r in rises}
+    miso = {}
+    for cyc, (cs, sck, mosi) in enumerate(wave):
+        uo, _, _ = eng.step(ui_in=(sck << 2) | (cs << 3) | (mosi << 4))
+        if cyc in at:
+            t, k, i = at[cyc]
+            miso[(t, k)] = miso.get((t, k), 0) | (((uo >> 5) & 1) << (7 - i))
+        fifo.service()
+    return [w & 0xFF for w in fifo.rx], miso
+
+
+def test_spi_target_transfers_and_deselect():
+    rx, miso = spi_target_run([[0x12, 0x34, 0x56], [(0xF0, 4)], [0x99]], [0xA5, 0x3C, 0x81])
+    assert rx == [0x12, 0x34, 0x56, 0x99]               # the 4-bit partial byte is dropped
+    assert [miso[(0, k)] for k in range(3)] == [0xA5, 0x3C, 0x81]
+    assert miso[(2, 0)] == 0x00                         # nothing queued: zeros
+
+
+# =========================================================================== PS/2 host TX
+def ps2_odd_parity(b):
+    return 1 ^ (bin(b).count('1') & 1)
+
+
+def ps2_tx_run(data, dev, clock_hz=6e6):
+    eng = boot_at('ps2_host_tx.tla', clock_hz)
+    fifo = Fifo(eng, 0, [b | (ps2_odd_parity(b) << 8) for b in data])
+    bus, clk_trace, end = 0x0C, [], None
+    for cyc in range(40000):
+        fifo.service()
+        _, uio, oe = eng.step(uio_in=bus)
+        assert uio & 0x0C == 0, 'open drain must never drive high'
+        clk = 0 if (oe >> 2) & 1 or dev.clk_low else 1
+        data_l = 0 if (oe >> 3) & 1 or dev.data_low else 1
+        dev.step(clk, data_l)
+        bus = (clk << 2) | (data_l << 3)
+        clk_trace.append((oe >> 2) & 1)
+        if end is None and len(fifo.rx) == len(data) and not fifo.tx:
+            end = cyc + 200
+        if end is not None and cyc >= end:
+            break
+    return fifo.rx, clk_trace
+
+
+def test_ps2_host_tx_with_ack():
+    dev = Ps2Device(half=30, inhibit=590, start_delay=50)
+    rx, host_clk = ps2_tx_run([0xED, 0x02], dev)        # "set LEDs", then the LED mask
+    assert dev.log == [('RX', 0xED, True, True), ('RX', 0x02, True, True)]
+    assert [w >> 31 for w in rx] == [0, 0]              # both acknowledged
+    holds = pulses(host_clk, 1)                         # how long the host held CLK low
+    assert len(holds) == 2 and min(holds) >= 600        # >= 100 us (600 cycles at 6 MHz)
+
+
+def test_ps2_host_tx_without_ack():
+    dev = Ps2Device(half=30, inhibit=590, start_delay=50, ack=False)
+    rx, _ = ps2_tx_run([0xFF], dev)
+    assert dev.log == [('RX', 0xFF, True, True)]
+    assert rx[0] >> 31 == 1
+
+
+# =========================================================================== 1-Wire
+OW_ROM = bytes([0x28, 0x1D, 0x39, 0x31, 0x02, 0x00, 0x00])
+OW_ROM += bytes([crc8_maxim(OW_ROM)])
+
+
+def ow_byte(b):
+    return b << 1
+
+
+def ow_run(words, dev, n_rx, clock_hz=6e6):
+    us = int(clock_hz / 1e6)
+    eng = boot_at('onewire.tla', clock_hz)
+    fifo = Fifo(eng, 1, words)
+    line, master, end = 1, [], None
+    for cyc in range(200000):
+        fifo.service()
+        _, uio, oe = eng.step(uio_in=line << 4)
+        assert uio & 0x10 == 0, 'open drain must never drive high'
+        line = 0 if (oe >> 4) & 1 or (dev is not None and dev.low) else 1
+        if dev is not None:
+            dev.step(line)
+        master.append((oe >> 4) & 1)
+        if end is None and len(fifo.rx) >= n_rx and not fifo.tx:
+            end = cyc + 100 * us
+        if end is not None and cyc >= end:
+            break
+    assert len(fifo.rx) == n_rx
+    return fifo.rx, master
+
+
+def test_onewire_read_rom():
+    dev = OneWireDevice(OW_ROM, cycles_per_us=6)
+    rx, master = ow_run([1, ow_byte(0x33)] + [ow_byte(0xFF)] * 8, dev, 10)
+    assert rx[0] >> 31 == 0                             # presence pulse seen
+    assert rx[1] >> 24 == 0x33                          # the command, read back off the wire
+    assert bytes(w >> 24 for w in rx[2:]) == OW_ROM
+    assert dev.log == [('RESET',), ('ROM', 0x33)]
+    # master pulse widths at 6 cycles/us: write-1/read 6 us, write-0 60 us, reset 480 us
+    for w in pulses(master, 1):
+        assert 34 <= w <= 38 or 356 <= w <= 364 or 2870 <= w <= 2960, w
+
+
+def test_onewire_write_and_read_scratchpad():
+    dev = OneWireDevice(OW_ROM, cycles_per_us=6)
+    words = ([1, ow_byte(0xCC), ow_byte(0x4E), ow_byte(0x11), ow_byte(0x22), ow_byte(0x33),
+              1, ow_byte(0xCC), ow_byte(0xBE)] + [ow_byte(0xFF)] * 9)
+    rx, _ = ow_run(words, dev, 18)
+    scratch = bytes(w >> 24 for w in rx[-9:])
+    assert scratch[2:5] == bytes([0x11, 0x22, 0x33])
+    assert crc8_maxim(scratch) == 0                     # CRC-8 over all 9 bytes checks out
+    assert ('WRITE', bytes([0x11, 0x22, 0x33])) in dev.log
+
+
+def test_onewire_no_device():
+    rx, _ = ow_run([1], None, 1)
+    assert rx[0] >> 31 == 1
+
+
+# =========================================================================== NEC IR
+def test_nec_ir_tx():
+    eng = boot_at('nec_ir_tx.tla', 1e6)                 # 1 cycle = 1 us
+    addr, cmd = 0x04, 0x08
+    eng.write_reg(isa.lane_addr(2, isa.L_TXF),
+                  addr | ((~addr & 0xFF) << 8) | (cmd << 16) | ((~cmd & 0xFF) << 24))
+    wave = []
+    for _ in range(72000):
+        uo, _, _ = eng.step()
+        wave.append((uo >> 6) & 1)
+    a, na, c, nc, carrier = nec_decode(wave, 1)
+    assert (a, na, c, nc) == (addr, ~addr & 0xFF, cmd, ~cmd & 0xFF)
+    assert 37000 <= carrier <= 39000
+    highs = pulses(wave, 1)
+    assert all(12 <= h <= 15 for h in highs)            # 50% duty carrier (13.2 us halves)

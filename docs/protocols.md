@@ -22,6 +22,10 @@ what the host library sends and receives.
 | `i2c_controller` | 0 | uio0 SDA, uio1 SCL (open drain) | 1 per byte | I2C target model with clock stretching |
 | `jtag` | 0 | uo0 TCK, uo1 TDI, uo2 TMS, ui0 TDO | 16 TCK cycles | IEEE 1149.1 TAP model (IDCODE, BYPASS, USER) |
 | `swd` | 1 | uo3 SWCLK, uio2 SWDIO | 1..32 bits | ADIv5 SW-DP model (line reset, DPIDR, CTRL/STAT, parity) |
+| `spi_target` | 2 | ui2 SCK, ui3 CS_n, ui4 MOSI, uo5 MISO | 1 per byte | SPI controller stimulus, mid-byte deselect |
+| `ps2_host_tx` | 0 | uio2 CLK, uio3 DATA (open drain) | 1 per byte | PS/2 device model (inhibit, request-to-send, ACK) |
+| `onewire` | 1 | uio4 (open drain) | 1 per reset or byte | DS18B20-like device: presence, READ ROM, scratchpad, CRC-8 |
+| `nec_ir_tx` | 2 | uo6 (IR LED) | 1 per frame | NEC decoder working from the carrier bursts |
 
 ## I2C controller (`i2c_controller.tla`)
 
@@ -77,3 +81,41 @@ TX word: `[4:0]` = number of bits - 1, `[5]` = read. A write is followed by one 
 | write register | write 8 (request), read 5 (turnaround + ACK + turnaround), write 32, write 1 (parity), write 8 zeros |
 
 The tests check that the probe and the target never drive SWDIO at the same time.
+
+## SPI target (`spi_target.tla`)
+
+Mode 0, MSB first, 8-bit frames, driven by an external controller on `ui2` SCK, `ui3` CS_n
+and `ui4` MOSI; MISO on `uo5`. The SCK rising edge sets the lane's sticky edge flag; the lane
+takes MOSI and puts out the next MISO bit at once, so MISO is stable for most of a period
+before the edge that samples it. SCK up to about clk/16 (3.75 MHz at 60 MHz).
+
+TX word: the reply byte in `[31:24]`; 0x00 goes out when none is queued. When a byte ends with
+CS_n still low the lane fetches the next reply straight away, so queue the replies of one
+transaction at a time. RX word: the byte received in `[7:0]`. Raising CS_n mid-byte drops
+the partial byte and resynchronises.
+
+## PS/2 host-to-device (`ps2_host_tx.tla`)
+
+Sends command bytes to a keyboard or mouse on the same pads as `ps2_rx.tla` (`uio2` CLK,
+`uio3` DATA, open drain). The lane holds CLK low for at least 100 us (one whole 10 kHz tick),
+pulls DATA low, releases CLK, then follows the device's clock: DATA changes after each
+falling edge, the stop bit releases it, and the 11th clock carries the device's ACK.
+
+TX word: `[7:0]` data, `[8]` odd parity. RX word: `[31]` = 0 if the device acknowledged.
+
+## 1-Wire (`onewire.tla`)
+
+Standard-speed 1-Wire master on `uio4` (open drain, external pull-up), using both NCO banks:
+3 us ticks for bit slots and 8 us ticks for the 480 us reset. Every slot is 66 us; write-1 and
+read slots are the same (6 us low, sample at 15 us), so reading a byte is writing 0xFF.
+
+TX word: `1` = reset and presence detect; `byte << 1` = send one byte LSB first. RX word:
+after a reset, `[31]` = 0 if a device answered; after a byte, the 8 bits seen on the line
+in `[31:24]`.
+
+## NEC infrared transmitter (`nec_ir_tx.tla`)
+
+Drives an IR LED on `uo6` with the 38 kHz carrier made by the lane itself (one tick per half
+carrier period), so no external modulator is needed. NEC unit = 21 carrier periods
+(552.6 us). TX word: the 32 frame bits, bit 0 first: `address | ~address << 8 | command << 16
+| ~command << 24`. The test decodes the frame from the carrier bursts alone.

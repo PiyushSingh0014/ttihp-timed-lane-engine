@@ -304,3 +304,217 @@ class SwdTarget:
                 if ok:
                     self._write(ap, a, self.data)
                 self.state = 'idle'
+
+
+# --------------------------------------------------------------------------- SPI
+def spi_controller_wave(transactions, half=10, lead=20, gap=40):
+    """SPI mode-0 controller stimulus. `transactions` is a list of lists of bytes, or of
+    (byte, nbits) to stop a byte early. Returns per-cycle (cs_n, sck, mosi) and, for every
+    SCK rising edge, the (transaction, byte, bit) it belongs to."""
+    wave, rises = [(1, 0, 0)] * gap, []
+    for t, frames in enumerate(transactions):
+        wave += [(0, 0, 0)] * lead
+        for k, fr in enumerate(frames):
+            byte, nbits = fr if isinstance(fr, tuple) else (fr, 8)
+            for i in range(nbits):
+                b = (byte >> (7 - i)) & 1
+                wave += [(0, 0, b)] * half
+                rises.append((len(wave), t, k, i))
+                wave += [(0, 1, b)] * half
+        wave += [(0, 0, 0)] * lead
+        wave += [(1, 0, 0)] * gap
+    return wave, rises
+
+
+# --------------------------------------------------------------------------- PS/2
+class Ps2Device:
+    """PS/2 keyboard/mouse receiving a host-to-device byte.
+
+    The host requests to send by holding CLK low for at least 100 us, then pulling DATA low
+    and releasing CLK. The device then makes 11 clock pulses: it reads data bits 0-7, the
+    odd parity bit and the stop bit on rising edges 1-10, and acknowledges by pulling DATA
+    low around the 11th pulse."""
+
+    def __init__(self, half=300, inhibit=5900, start_delay=500, ack=True):
+        self.half, self.inhibit, self.start_delay, self.ack = half, inhibit, start_delay, ack
+        self.clk_low = False
+        self.data_low = False
+        self.state = 'idle'
+        self.cnt = 0
+        self.prev_clk = 1
+        self.t = 0
+        self.n = 0
+        self.bits = []
+        self.log = []
+
+    def step(self, clk, data):
+        if self.state == 'idle':
+            if not clk:
+                self.cnt += 1
+            else:
+                if not self.prev_clk and self.cnt >= self.inhibit and not data:
+                    self.state, self.t = 'rts', self.start_delay
+                self.cnt = 0
+        elif self.state == 'rts':
+            self.t -= 1
+            if self.t == 0:
+                self.state, self.n, self.t, self.bits = 'clock', 1, self.half, []
+                self.clk_low = True
+        elif self.state == 'clock':
+            self.t -= 1
+            if self.t == 0:
+                if self.clk_low:                          # rising edge of pulse n
+                    self.clk_low = False
+                    if self.n <= 10:
+                        self.bits.append(data)
+                    if self.n == 10 and self.ack:
+                        self.data_low = True              # ACK during the 11th pulse
+                    if self.n == 11:
+                        self.data_low = False
+                        byte = sum(b << i for i, b in enumerate(self.bits[:8]))
+                        par_ok = (sum(self.bits[:9]) & 1) == 1
+                        self.log.append(('RX', byte, par_ok, self.bits[9] == 1))
+                        self.state = 'idle'
+                        self.cnt = 0
+                    self.n += 1
+                else:
+                    self.clk_low = True
+                self.t = self.half
+        self.prev_clk = clk
+
+
+# --------------------------------------------------------------------------- 1-Wire
+def crc8_maxim(data):
+    """Dallas/Maxim 1-Wire CRC-8 (x^8 + x^5 + x^4 + 1, LSB first, init 0)."""
+    crc = 0
+    for b in data:
+        for _ in range(8):
+            mix = (crc ^ b) & 1
+            crc >>= 1
+            if mix:
+                crc ^= 0x8C
+            b >>= 1
+    return crc
+
+
+class OneWireDevice:
+    """A DS18B20-like 1-Wire device at standard speed, timed in clock cycles.
+
+    Reset (low >= 450 us): answers with a presence pulse 30 us after the line rises, for
+    120 us. ROM commands: 0x33 READ ROM, 0xCC SKIP ROM. Function commands after SKIP ROM:
+    0x4E WRITE SCRATCHPAD (3 bytes into bytes 2-4), 0xBE READ SCRATCHPAD (9 bytes, the last
+    is the CRC-8). Bits written by the master are sampled 30 us after its falling edge; a
+    0 read bit is sent by holding the line low until 30 us after the falling edge."""
+
+    def __init__(self, rom, cycles_per_us=60):
+        self.us = cycles_per_us
+        self.rom = bytes(rom)
+        self.scratch = bytearray([0x50, 0x05, 0x4B, 0x46, 0x7F, 0xFF, 0x0C, 0x10, 0])
+        self.scratch[8] = crc8_maxim(self.scratch[:8])
+        self.t = 0
+        self.prev = 1
+        self.fall = None
+        self.low = False
+        self.low_until = -1
+        self.presence = (-1, -1)
+        self.sample_at = -1
+        self.mode = 'idle'
+        self.rx = []
+        self.tx = []
+        self.nwrite = 0
+        self.log = []
+
+    def step(self, line):
+        t = self.t
+        if self.prev and not line and not self.low:      # a slot started by the master
+            self.fall = t
+            if self.mode == 'send' and self.tx:
+                if self.tx.pop(0) == 0:
+                    self.low_until = t + 30 * self.us
+                if not self.tx:
+                    self.mode = 'idle'
+            elif self.mode in ('rom', 'func', 'recv'):
+                self.sample_at = t + 30 * self.us
+        if not self.prev and line:
+            if self.fall is not None and t - self.fall >= 450 * self.us:
+                self.log.append(('RESET',))
+                self.presence = (t + 30 * self.us, t + 150 * self.us)
+                self.mode, self.rx, self.tx, self.sample_at = 'rom', [], [], -1
+            self.fall = None                              # our own pulses never count
+        if t == self.sample_at:
+            self.rx.append(line)
+            if len(self.rx) == 8:
+                self._byte(sum(b << i for i, b in enumerate(self.rx)))
+                self.rx = []
+        self.prev = line
+        self.t = t + 1
+        n = self.t
+        self.low = self.presence[0] <= n < self.presence[1] or n < self.low_until
+
+    def _send(self, data):
+        self.mode, self.tx = 'send', [(b >> i) & 1 for b in data for i in range(8)]
+
+    def _byte(self, b):
+        if self.mode == 'rom':
+            self.log.append(('ROM', b))
+            if b == 0x33:
+                self._send(self.rom)
+            elif b == 0xCC:
+                self.mode = 'func'
+            else:
+                self.mode = 'idle'
+        elif self.mode == 'func':
+            self.log.append(('FUNC', b))
+            if b == 0xBE:
+                self._send(self.scratch)
+            elif b == 0x4E:
+                self.mode, self.nwrite = 'recv', 0
+            else:
+                self.mode = 'idle'
+        elif self.mode == 'recv':
+            self.scratch[2 + self.nwrite] = b
+            self.nwrite += 1
+            if self.nwrite == 3:
+                self.scratch[8] = crc8_maxim(self.scratch[:8])
+                self.log.append(('WRITE', bytes(self.scratch[2:5])))
+                self.mode = 'idle'
+
+
+# --------------------------------------------------------------------------- NEC IR
+def nec_decode(wave, cycles_per_us):
+    """Decode an NEC infrared frame from the LED drive signal (38 kHz carrier bursts).
+
+    Returns (address, ~address, command, ~command, carrier_hz) or raises AssertionError.
+    Bursts are runs of carrier pulses separated by gaps shorter than 3 carrier periods."""
+    us = cycles_per_us
+    rises = [i for i in range(1, len(wave)) if wave[i] and not wave[i - 1]]
+    assert len(rises) > 100, 'no carrier'
+    bursts, start, last = [], rises[0], rises[0]
+    for r in rises[1:]:
+        if r - last > 80 * us:                         # 3 carrier periods = 79 us
+            fall = next(i for i in range(last, len(wave)) if not wave[i])
+            bursts.append((start, fall))
+            start = r
+        last = r
+    fall = next(i for i in range(last, len(wave)) if not wave[i])
+    bursts.append((start, fall))
+    periods = [b - a for a, b in zip(rises, rises[1:]) if b - a < 80 * us]
+    carrier = 1e6 * us / (sum(periods) / len(periods)) if periods else 0
+
+    def near(v_us, target, tol=0.15):
+        return abs(v_us - target) <= tol * target
+    marks = [(b - a) / us for a, b in bursts]
+    spaces = [(bursts[k + 1][0] - bursts[k][1]) / us for k in range(len(bursts) - 1)]
+    assert near(marks[0], 9000) and near(spaces[0], 4500), (marks[0], spaces[0])
+    assert len(bursts) == 34, f'{len(bursts)} bursts'      # leader, 32 bits, stop
+    bits = []
+    for k in range(1, 33):
+        assert near(marks[k], 562.5, 0.25), marks[k]
+        if near(spaces[k], 562.5, 0.25):
+            bits.append(0)
+        else:
+            assert near(spaces[k], 1687.5, 0.2), spaces[k]
+            bits.append(1)
+    assert near(marks[33], 562.5, 0.25)
+    by = [sum(bits[8 * j + i] << i for i in range(8)) for j in range(4)]
+    return by[0], by[1], by[2], by[3], carrier
