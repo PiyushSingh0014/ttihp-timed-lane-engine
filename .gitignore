@@ -15,3 +15,7 @@ __pycache__/
 .pytest_cache/
 test/results.xml
 synth/lib/*.lib
+formal/lane_*/
+formal/top_*/
+formal/lane/
+formal/top/

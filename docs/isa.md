@@ -121,7 +121,11 @@ end-of-frame symbol always lands after the last stuffed bit.
 
 - **Stuffer:** after `stuff_n` (1-7) consecutive ones (`ones` mode, USB/HDLC) or identical
   bits (`identical` mode, CAN), insert the complement. Disabled by `stuff_n = 0` or
-  `sync nostuff`. Stuff bits are not fed to the CRC.
+  `sync nostuff`. Stuff bits are not fed to the CRC. The run counter keeps counting (up to 7)
+  while stuffing is off and is cleared only by `sync chain`, `set sym` or a restart, so start
+  every stuffed frame with `sync chain`; `sync stuff` in the middle of a run already longer
+  than `stuff_n` inserts nothing until the run breaks (found by the formal proof, see
+  `docs/verification.md`).
 - **Encoder:** `nrz`, `nrzi` (toggle on 0 by default, or on 1), `manchester` (second half
   driven at `@m`), optional `invert` and `diff` (lane pin `enc_pin+1` = complement).
 - **`set sym, v`:** drives `v[0]` on `enc_pin` and, with `diff`, `v[1]` on `enc_pin+1`; resets

@@ -1,0 +1,23 @@
+# Formal proofs for the chip top level (pad safety). Lanes are replaced by
+# formal/tle_lane_stub.v (free outputs). Run with formal/run_formal.sh or: sby -f top.sby
+[tasks]
+pads
+
+[options]
+mode prove
+depth 3
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -formal tle_lane_stub.v
+read_verilog -formal tt_um_piyushsingh0014_tle.v
+prep -top tt_um_piyushsingh0014_tle
+async2sync
+
+[files]
+../src/tt_um_piyushsingh0014_tle.v
+../src/tle_isa.vh
+tle_lane_stub.v
+tle_top_props.vh

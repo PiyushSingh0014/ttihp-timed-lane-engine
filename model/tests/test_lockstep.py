@@ -19,7 +19,7 @@ from tle.asm import assemble_file, assemble_text
 from tle.model import Engine
 
 from buses import (dshot_frame, wiegand26, wiegand_waveform, I2cTarget, JtagTap, OneWireDevice, Ps2Device, SwdTarget,
-                   spi_controller_wave)
+                   nec_decode, sent_crc4, sent_decode, spi_controller_wave)
 from host import SpiHost
 from refs import can_frame_bits, lsb_bits, uart_waveform, usb_crc16
 
@@ -489,6 +489,42 @@ def sc_blind_dshot_wiegand(rec, host):
     assert got == sum(b << (25 - i) for i, b in enumerate(bits)), hex(got)
 
 
+def sc_nec_ir_tx(rec, host):
+    """NEC infrared frame with its 38 kHz carrier, assembled for a 1 MHz clock (1 cycle = 1 us)
+    so the 67.5 ms frame fits in a short simulation; the lane counts the same ticks."""
+    boot(rec, host, 'nec_ir_tx.tla', clock_hz=1e6)
+    addr, cmd = 0x04, 0x08
+    host.write(isa.lane_addr(2, isa.L_TXF),
+               [addr | ((~addr & 0xFF) << 8) | (cmd << 16) | ((~cmd & 0xFF) << 24)])
+    t0 = len(rec.outs)
+    rec.run(70000)
+    wave = [(o[0] >> 6) & 1 for o in rec.outs[t0:]]
+    assert nec_decode(wave, 1)[:4] == (addr, ~addr & 0xFF, cmd, ~cmd & 0xFF)
+
+
+def sc_blind_sent_tx(rec, host):
+    """SENT (blind protocol): two frames, the host topping up the TX FIFO over SPI."""
+    boot(rec, host, 'blind/sent_tx.tla', clock_hz=6e6)
+    f1 = (0, [0x1, 0x2, 0x3, 0xA, 0xB, 0xC])
+    f2 = (0x8, [0xF, 0x0, 0x8, 0x7, 0x5, 0x5])
+    pulses = []
+    for st, data in (f1, f2):
+        pulses += [56, 12 + st] + [12 + d for d in data] + [12 + sent_crc4(data), 100]
+    words = [sum(p << (8 * i) for i, p in enumerate(pulses[k:k + 4]))
+             for k in range(0, len(pulses), 4)]
+    t0 = len(rec.outs)
+    host.write(isa.lane_addr(2, isa.L_TXF), words[:4])
+    rest = words[4:]
+    while rest:
+        rec.run(400)
+        if host.read(isa.lane_addr(2, isa.L_FSTAT), 1)[0] & 7 < isa.FIFO_DEPTH:
+            host.write(isa.lane_addr(2, isa.L_TXF), [rest.pop(0)])
+    rec.run(sum(pulses) * 18)
+    frames, lows = sent_decode([(o[0] >> 4) & 1 for o in rec.outs[t0:]], 18)
+    assert frames[0][:3] == (f1[0], f1[1], sent_crc4(f1[1]))
+    assert frames[1][:3] == (f2[0], f2[1], sent_crc4(f2[1]))
+
+
 SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_aborted_reads,
                                          sc_uart_rx_offset, sc_spi,
                                          sc_ws2812_joybus, sc_can, sc_usb, sc_manchester_ps2,
@@ -496,7 +532,8 @@ SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_abo
                                          sc_stuff_identical5, sc_stuff_ones6_nrzi,
                                          sc_i2c, sc_jtag, sc_swd, sc_spi_target,
                                          sc_ps2_host_tx, sc_onewire, sc_usb_tx_rx,
-                                         sc_can_tx_rx, sc_blind_dshot_wiegand)}
+                                         sc_can_tx_rx, sc_blind_dshot_wiegand, sc_nec_ir_tx,
+                                         sc_blind_sent_tx)}
 
 
 # ------------------------------------------------------------------ runner
@@ -595,3 +632,141 @@ def test_lockstep_random(rtl_sim, seed):
     for cyc, (m, r) in enumerate(zip(rec.outs, rtl)):
         if m != r:
             pytest.fail(f'seed {seed}: first mismatch at cycle {cyc}: model {m} rtl {r}')
+
+
+# ------------------------------------------------------------------ constrained random, coding chain
+def random_chain_scenario(seed, cycles=6000):
+    """Constrained-random stimulus aimed at the coding chain and the timing hardware (added in
+    Phase E2 after the coverage report showed the fully random stimulus rarely reaches them).
+    Configuration is random but self-consistent: frequent NCO ticks, a real line code, bit
+    stuffing, CRC, DPLL tracking, and taps that loop each lane's own encoder pins back into its
+    RX chain. Programs are random instruction words drawn with weights that favour `out enc`,
+    `set sym`, `in dec`, `sync`, `crc` and conditional jumps."""
+    def sc(rec, host):
+        rnd = random.Random(1000 + seed)
+        pick = rnd.choice
+
+        def word(op, a, tick=None):
+            if tick is None:
+                tick = pick([0, 0, 1, 1, 2, 3])
+            sd = 0 if rnd.random() < 0.8 else rnd.getrandbits(5)
+            return isa.encode(op, tick, sd, a & 0x1FFF)
+
+        def instr():
+            r = rnd.random()
+            O = isa.OP
+            if r < 0.14:
+                return word(O['OUT'], (5 << 5) | 1)                            # out enc, 1
+            if r < 0.22:
+                return word(O['OUT'], rnd.getrandbits(8))                      # any out
+            if r < 0.30:
+                return word(O['SET'], (4 << 8) | rnd.getrandbits(2), 1)       # set sym
+            if r < 0.36:
+                return word(O['SET'], (rnd.randint(0, 3) << 8) | rnd.getrandbits(8))
+            if r < 0.44:
+                return word(O['IN'], (4 << 5) | 1)                             # in dec, 1
+            if r < 0.50:
+                return word(O['IN'], rnd.getrandbits(8))
+            if r < 0.62:
+                return word(O['JMP'], (rnd.randint(0, 14) << 5) | rnd.getrandbits(5))
+            if r < 0.70:
+                return word(O['SYNC'], rnd.getrandbits(3))
+            if r < 0.74:
+                return word(O['CRC'], rnd.getrandbits(2))
+            if r < 0.78:
+                return word(O['CMP'], rnd.getrandbits(1))
+            if r < 0.82:
+                return word(O['PUSHPULL'], rnd.getrandbits(8))
+            if r < 0.87:
+                return word(O['MOV'], rnd.getrandbits(8))
+            if r < 0.91:
+                return word(O['ADD'], rnd.getrandbits(9))
+            if r < 0.95:
+                return word(O['EVT'], rnd.getrandbits(5))
+            if r < 0.97:
+                return word(O['WAIT'], rnd.getrandbits(8))
+            return word(O['CFG'], rnd.getrandbits(1))
+
+        def program():
+            prog = [instr() for _ in range(32)]
+            for i, w in enumerate(prog):             # no jump to itself (a dead end)
+                op, tick, sd, a = isa.fields(w)
+                if op == isa.OP['JMP'] and a & 0x1F == i:
+                    prog[i] = isa.encode(op, tick, sd, (a & ~0x1F) | ((i + 1) & 0x1F))
+            return prog
+
+        for lane in range(isa.N_LANES):
+            width = pick([0, 1, 3, 5, 8, 16, rnd.randint(1, 31)])
+            own = [isa.SRC_LANE + 2 * lane, isa.SRC_LANE + 2 * lane + 1]
+            taps = [pick(own + own + [rnd.randint(0, 31)]) for _ in range(8)]
+            vals = dict(
+                pull_thresh=rnd.getrandbits(5), push_thresh=rnd.getrandbits(5),
+                out_right=rnd.getrandbits(1), in_right=rnd.getrandbits(1),
+                autopull=int(rnd.random() < 0.3), autopush=int(rnd.random() < 0.3),
+                side_count=pick([0, 0, 1, 2]), side_opt=rnd.getrandbits(1),
+                wrap_top=31, wrap_bottom=pick([0, 0, rnd.getrandbits(5)]),
+                out_base=rnd.getrandbits(3), out_count=rnd.randint(0, 8),
+                set_base=rnd.getrandbits(3), set_count=rnd.randint(0, 8),
+                side_base=rnd.getrandbits(3), jmp_tap=rnd.getrandbits(3),
+                sync_tap=rnd.getrandbits(3), sync_edge=rnd.getrandbits(2),
+                inc0=rnd.randint(1 << 20, 1 << 22), inc1=rnd.randint(1 << 19, 1 << 22),
+                sp0=rnd.getrandbits(8), sp1=rnd.getrandbits(8), hs_preset=rnd.getrandbits(8),
+                sjw=rnd.randint(0, 64), window=rnd.randint(0, 127),
+                rx_en=int(rnd.random() < 0.95), tx_code=rnd.randint(0, 2),
+                rx_nrzi=rnd.getrandbits(1), invert=int(rnd.random() < 0.2),
+                nrzi_one_toggles=rnd.getrandbits(1), diff=int(rnd.random() < 0.3),
+                enc_pin=rnd.randint(0, 1) if rnd.random() < 0.8 else rnd.getrandbits(3),
+                stuff_n=pick([0, 1, 2, 3, 5, 6]), stuff_identical=rnd.getrandbits(1),
+                rbk_en=rnd.getrandbits(1), crc_src_rx=rnd.getrandbits(1),
+                man_pol=rnd.getrandbits(1), crc_init_ones=rnd.getrandbits(1),
+                crc_xor_ones=rnd.getrandbits(1), crc_width=width,
+                crc_poly=rnd.getrandbits(32), crc_res=rnd.getrandbits(32),
+                match0=rnd.getrandbits(16), mask0=pick([0, 1, 3, 0xF, rnd.getrandbits(16)]),
+                match1=rnd.getrandbits(16), mask1=pick([0, 1, 3, 0xF, rnd.getrandbits(16)]))
+            for i, t in enumerate(taps):
+                vals[f'tap{i}'] = t
+            regs = isa.pack_fields(vals)
+            host.write(isa.lane_addr(lane, 0), [regs.get(r, 0) for r in range(13)])
+            host.write(isa.imem_addr(lane, 0), program())
+        # route lane pins to every pad (uo7 is MISO), so the lockstep compare sees them
+        pads = [0] * 16
+        for q in range(16):
+            if q != 7:
+                src = 1 + q % isa.N_LANES
+                bit = pick([0, 1, rnd.getrandbits(3)])
+                pads[q] = src | (bit << 3) | (rnd.getrandbits(2) << 6)
+        host.write(isa.G_PADCFG, [sum(pads[4 * w + i] << (8 * i) for i in range(4))
+                                  for w in range(4)])
+        host.write(isa.G_EVT, [rnd.getrandbits(8)])
+        host.write(isa.G_CTRL, [0x77])
+        ui, uio = 0, 0
+        for cyc in range(cycles):
+            if rnd.random() < 0.05:
+                ui ^= 1 << rnd.randint(0, 4)
+            if rnd.random() < 0.05:
+                uio ^= 1 << rnd.randint(0, 7)
+            if cyc % 400 == 200:
+                lane = rnd.randint(0, isa.N_LANES - 1)
+                host.ui_extra = ui
+                host.write(isa.lane_addr(lane, isa.L_TXF), [rnd.getrandbits(32) for _ in range(2)])
+                host.read(isa.lane_addr(rnd.randint(0, isa.N_LANES - 1), isa.L_RXF), 1)
+                # restart a lane: random programs often end up waiting forever
+                host.write(isa.G_CTRL, [0x07 | (0x10 << rnd.randint(0, isa.N_LANES - 1))])
+            rec.step(0x40 | ui, uio)
+    return sc
+
+
+N_RANDOM_CHAIN = int(os.environ.get('TLE_RANDOM_CHAIN_SEEDS', '12'))
+
+
+@pytest.mark.parametrize('seed', range(N_RANDOM_CHAIN))
+def test_lockstep_random_chain(rtl_sim, seed):
+    rec = Recorder()
+    host = SpiHost(rec, half_period=6)
+    random_chain_scenario(seed)(rec, host)
+    rtl = run_rtl(rtl_sim, f'chain{seed}', rec.ins)
+    toggles = sum(1 for a, b in zip(rec.outs, rec.outs[1:]) if a != b)
+    assert toggles > 10, 'scenario produced too little activity to be useful'
+    for cyc, (m, r) in enumerate(zip(rec.outs, rtl)):
+        if m != r:
+            pytest.fail(f'chain seed {seed}: first mismatch at cycle {cyc}: model {m} rtl {r}')
