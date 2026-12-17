@@ -14,6 +14,7 @@ verification) in the project runbook run all of it.
 | Planted bugs | 9 bugs put into the RTL one at a time; the proofs must catch each | `formal/run_formal.py` | same |
 | Coverage | Which behaviours the lockstep stimulus exercises | `model/tests/coverage.py`, [`coverage.md`](coverage.md) | `python tests/coverage_report.py` |
 | Pin-level | Tiny Tapeout cocotb test, RTL and gate-level netlist | `test/` | `make` |
+| FPGA | The RTL on a ZedBoard or ZCU104; a self-test loads a program through the real host port | `fpga/`, [`fpga.md`](fpga.md) | Vivado, `model/tests/test_fpga.py` (simulation) |
 
 ## Formal proofs (Phase E1)
 

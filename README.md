@@ -19,6 +19,7 @@ WS2812, Joybus, JTAG, SWD and protocols it was never designed for.
 | `examples/` | Assembly programs for each protocol |
 | `src/` | RTL: `tt_um_piyushsingh0014_tle.v` (top), `tle_lane.v`, generated `.vh` headers |
 | `model/tests/` | pytest: protocol tests on the model, lockstep RTL vs model on every pad, every cycle, golden waveforms; coverage report |
+| [`docs/fpga.md`](docs/fpga.md), `fpga/` | FPGA prototype on ZedBoard or ZCU104, with a built-in self-test |
 | `formal/` | SymbiYosys proofs (FIFOs, bit stuffing, CRC, pad safety) and the planted-bug check |
 | `model/tle/hostlib.py`, `host/micropython/` | Host library (PC and RP2350 MicroPython) with one driver class per protocol program |
 | `test/` | cocotb pin-level tests for the Tiny Tapeout flow |
