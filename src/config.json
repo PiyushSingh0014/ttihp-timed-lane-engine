@@ -25,14 +25,21 @@
   "//": "the core for this design) and the timing margin at 60 MHz does not need it.",
   "SYNTH_STRATEGY": "AREA 0",
 
+  "//": "Do not let Yosys merge the lanes' barrel shifters (its SHARE pass). A merged shifter has to",
+  "//": "wait for the logic that decides which instruction owns it (stall checks, even the host's",
+  "//": "restart write), and that put the stall logic in series with the shifter on the worst",
+  "//": "slow-corner paths. Costs some area; docs/area.md section 2 has the analysis.",
+  "SYNTH_SHARE_RESOURCES": false,
+
   "//": "Timing constraints: the generic Tiny Tapeout SDC plus two lines for the IMEM latch array",
   "//": "(see tle.sdc). Without them the resizer runs past GitHub's 6-hour job limit.",
   "PNR_SDC_FILE": "dir::tle.sdc",
   "SIGNOFF_SDC_FILE": "dir::tle.sdc",
 
-  "//": "Setup: the resizer only sees the typical corner with estimated wires. 0.05 ns of margin",
-  "//": "left 12 paths failing at typical after routing, so ask it for 0.5 ns.",
-  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.5,
+  "//": "Setup: the resizer repairs all three corners, but stops once it reaches this margin on",
+  "//": "estimated wires. In run 49980222479 it stopped at +0.3 ns and detailed routing then cost",
+  "//": "the slow corner 5.5 ns, so ask for more margin up front.",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 3.0,
 
   "//": "Routed wires came out about twice as long as the placement estimate (detours around",
   "//": "Metal3 hot spots), so a few weak gates ended up driving 0.3-0.45 pF with 3-4 ns slews and",
@@ -40,7 +47,12 @@
   "//": "parasitics, which see those detours.",
   "RUN_POST_GRT_DESIGN_REPAIR": true,
   "RUN_POST_GRT_RESIZER_TIMING": true,
-  "GRT_RESIZER_SETUP_SLACK_MARGIN": 0.3,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 3.0,
+
+  "//": "Hold repair skips pins whose setup slack is below the margin above unless this is set.",
+  "//": "A hold failure cannot be fixed by slowing the clock, so hold always wins.",
+  "PL_RESIZER_ALLOW_SETUP_VIOS": true,
+  "GRT_RESIZER_ALLOW_SETUP_VIOS": true,
 
   "//": "Skip LibreLane's Magic DRC (1 h 19 min on GitHub's 2-core runner): with it the job hit the",
   "//": "6-hour limit. The precheck job still runs IHP's own KLayout DRC deck on the final GDS.",

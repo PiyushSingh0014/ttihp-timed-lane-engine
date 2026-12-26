@@ -34,8 +34,8 @@ Signal routing on this slot uses only Metal2 (vertical), Metal3 (horizontal) and
 
 Constraints: the generic Tiny Tapeout SDC (16.667 ns clock, 0.25 ns uncertainty, 5% derate,
 input and output delay 20% of the period) plus two lines for the IMEM latches in
-[`src/tle.sdc`](../src/tle.sdc). The resizer optimises the typical corner; setup is signed off
-at the typical corner, and hold, slew and capacitance in all corners.
+[`src/tle.sdc`](../src/tle.sdc). The resizer repairs all three corners on estimated wires; setup is
+signed off at the typical corner, and hold, slew and capacitance in all corners.
 
 | Corner | Setup worst slack | Setup failing endpoints | Clock limit (about) | Hold worst slack |
 |---|---:|---:|---:|---:|
@@ -47,15 +47,34 @@ At room temperature and nominal supply the chip should run at the demo board's 6
 about 18% margin. A hot, low-voltage worst case is good to about 46 MHz. (Run of `02316dd` with
 LibreLane 3.1.0.dev8: typical +1.71 ns, slow -7.19 ns.)
 
-The slow-corner critical path starts at the input filter enable register (`FILT`), goes
-through the pad filter select into a lane's tap multiplexers and on through the lane's
-instruction logic. Its delay is dominated by a few small gates driving long routed nets
-(0.14-0.28 pF). The flow still reports 71 max-slew and 43 max-capacitance warnings at the
-typical corner on nets like these.
+### What limits the slow corner
 
-Two ways to buy back the slow corner, if worst-case sign-off at 60 MHz becomes a goal: let
-the resizer optimise the slow corner (`DEFAULT_CORNER`), or register the filtered pad inputs
-before the lanes (one cycle of extra input latency, so the model and ISA timing would change).
+From the full reports of run 49980222479 (`main`, `01cad75`; same netlist and numbers as the
+table). Each of the 972 failing endpoints is counted once, by its worst path.
+
+| Path starts at | Failing endpoints | Worst slack |
+|---|---:|---:|
+| Program counters, lanes 0 and 2 (instruction fetch) | 578 | -4.23 ns |
+| Host address register (`hp_addr`) | 231 | -5.23 ns |
+| Lane 1 output seen as a tap by another lane | 163 | -4.17 ns |
+
+No worst path starts at the input pads or their filters, so registering the filtered pads would
+not fix this corner. (An earlier version of this section said it would; that described an older
+build.) Two things do limit it:
+
+- **Shared shifters.** Yosys' SHARE pass merged the lanes' barrel shifters (10 merges). A merged
+  shifter must first know which instruction owns it, so its operand and shift-amount selects
+  wait for the stall logic and even for the host's restart write. In the RTL those run in
+  parallel with the shifter. The path from `hp_addr` through some 40 cells into a lane's CRC exists
+  only because of this.
+- **Margin lost in detailed routing.** The resizer stopped at +0.3 ns in its worst corner on
+  estimated wires. After routing, nets on critical paths carried about 12% more capacitance at
+  the median and 50% more at the 90th percentile, and the slow corner ended at -5.23 ns
+  (typical: +6.03 ns before routing, +2.98 ns after).
+
+`src/config.json` now turns SHARE off and asks the resizer for 3 ns of setup margin, with hold
+repair always allowed. The RTL, the ISA and every test are unchanged. **This has not been built
+yet**: the table above is still the previous configuration.
 
 ## 3. What it took to get here
 
