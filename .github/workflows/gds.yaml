@@ -52,6 +52,10 @@ jobs:
               echo "--- worst setup path"
               awk '/^Startpoint:/ {n++} n==1' "${c}max.rpt" | head -n 160
             fi
+            if [ -f "${c}min.rpt" ]; then
+              echo "--- worst hold path"
+              awk '/^Startpoint:/ {n++} n==1' "${c}min.rpt" | head -n 80
+            fi
             if [ -f "${c}checks.rpt" ]; then
               echo "--- max slew / cap / fanout violators"
               sed -n '/report_check_types/,$p' "${c}checks.rpt" | head -n 80

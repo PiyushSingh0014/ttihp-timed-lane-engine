@@ -62,7 +62,7 @@ No worst path starts at the input pads or their filters, so registering the filt
 not fix this corner. (An earlier version of this section said it would; that described an older
 build.) Two things do limit it:
 
-- **Shared shifters.** Yosys' SHARE pass merged the lanes' barrel shifters (10 merges). A merged
+- **Shared shifters.** Yosys' SHARE pass merged the lanes' barrel shifters (15 merges). A merged
   shifter must first know which instruction owns it, so its operand and shift-amount selects
   wait for the stall logic and even for the host's restart write. In the RTL those run in
   parallel with the shifter. The path from `hp_addr` through some 40 cells into a lane's CRC exists
@@ -72,9 +72,22 @@ build.) Two things do limit it:
   the median and 50% more at the 90th percentile, and the slow corner ended at -5.23 ns
   (typical: +6.03 ns before routing, +2.98 ns after).
 
-`src/config.json` now turns SHARE off and asks the resizer for 3 ns of setup margin, with hold
-repair always allowed. The RTL, the ISA and every test are unchanged. **This has not been built
-yet**: the table above is still the previous configuration.
+Raising the resizer's setup margin to 3 ns recovers most of the second loss. Run 51975822959
+(`a4cce71`, LibreLane 3.1.0, same RTL and synthesis):
+
+| Corner | Setup worst slack | Setup failing endpoints | Clock limit (about) | Hold worst slack |
+|---|---:|---:|---:|---:|
+| Typical | +5.23 ns | 0 | 87 MHz | +0.18 ns |
+| Slow | -1.53 ns | 588 | 55 MHz | +0.59 ns |
+| Fast | +9.11 ns | 0 | 132 MHz | **-0.09 ns, 1 endpoint** |
+
+That build failed on the single hold endpoint, so it is not a releasable layout. The current
+`src/config.json` raises the hold margins to 0.2 ns and the setup margins to 4.5 ns. **It has not
+been built yet.**
+
+The shared shifters are still there: LibreLane 3.1.0 declares `SYNTH_SHARE_RESOURCES` but its
+synthesis script never reads it and always runs SHARE. Removing the merges needs an RTL rewrite
+of the shifters (same behaviour, written as explicit multiplexer stages).
 
 ## 3. What it took to get here
 
