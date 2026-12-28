@@ -3,14 +3,12 @@
 **Verdict: the three-lane engine places, routes and meets timing at 60 MHz in the typical
 corner on the Tiny Tapeout IHP 8x4 slot, and passes the Tiny Tapeout precheck and the
 gate-level test.** The LibreLane flow completes with zero LVS and antenna errors and no hold
-violations in any corner. Cells cover 48% of the core (37.4% before place and route). Four
+violations in any corner. Cells cover 51% of the core (37.4% before place and route). Four
 lanes did not route (section 4).
 
-Timing numbers in section 2 are from GitHub Actions run 49768794912 of commit `1afa74f`
-(16 December 2026, LibreLane 3.1.0rc1, `ttihp27a` action): gds, precheck and gl_test all
-passed. Section 1 is from the earlier run of `02316dd` (LibreLane 3.1.0.dev8); the two place
-the same netlist and differ by under 1% in area and wire length. Pre-place-and-route
-synthesis estimates are in section 5 and come from `python3 synth/area.py`.
+Numbers in sections 1 and 2 are from GitHub Actions run 51996322806 of commit `86c782e`
+(26 December 2026, LibreLane 3.1.0, `ttihp27a` action): gds, precheck and gl_test all passed.
+Pre-place-and-route synthesis estimates are in section 5 and come from `python3 synth/area.py`.
 
 ## 1. Final design
 
@@ -19,13 +17,13 @@ synthesis estimates are in section 5 and come from `python3 synth/area.py`.
 | Core area (8x4 tiles, template margins) | 1718.40 x 703.08 um = 1,208,173 um2 |
 | Synthesised cells (Yosys, `AREA 0`) | 27,017 cells, 451,475 um2 (37.4% of core) |
 | Utilisation at global placement | 41.2% (target density 50%) |
-| Standard cells after place and route | 36,540 cells, 580,209 um2 (48.0% of core) |
-| - sequential (5,239: flip-flops and the 2,112 IMEM latches) | 218,338 um2 |
-| - logic | 226,156 um2 |
-| - timing repair buffers (8,119) | 89,296 um2 |
-| - clock tree buffers (1,204) and IMEM row clock gates (96) | 40,222 um2 |
-| Routed wire length | 2.78 m |
-| Global routing usage, Metal2 / Metal3 / Metal4 | 66% / 72% / 31% |
+| Standard cells after place and route | 37,905 cells, 616,103 um2 (51.0% of core) |
+| - sequential (5,239: flip-flops and the 2,112 IMEM latches) | 218,341 um2 |
+| - logic, inverters and antenna cells | 233,660 um2 |
+| - timing repair buffers (9,959) | 123,820 um2 |
+| - clock tree buffers and inverters (1,213) and IMEM row clock gates (96) | 40,282 um2 |
+| Routed wire length | 2.93 m |
+| Global routing usage, Metal2 / Metal3 / Metal4 | 70% / 79% / 27% |
 
 Signal routing on this slot uses only Metal2 (vertical), Metal3 (horizontal) and Metal4
 (vertical), so Metal3 is the only horizontal layer and it is the one that fills up.
@@ -34,28 +32,62 @@ Signal routing on this slot uses only Metal2 (vertical), Metal3 (horizontal) and
 
 Constraints: the generic Tiny Tapeout SDC (16.667 ns clock, 0.25 ns uncertainty, 5% derate,
 input and output delay 20% of the period) plus two lines for the IMEM latches in
-[`src/tle.sdc`](../src/tle.sdc). The resizer optimises the typical corner; setup is signed off
-at the typical corner, and hold, slew and capacitance in all corners.
+[`src/tle.sdc`](../src/tle.sdc). The resizer repairs all three corners on estimated wires; setup is
+signed off at the typical corner, and hold, slew and capacitance in all corners.
 
 | Corner | Setup worst slack | Setup failing endpoints | Clock limit (about) | Hold worst slack |
 |---|---:|---:|---:|---:|
-| Typical, 1.20 V, 25 C | +2.98 ns | 0 | 73 MHz | +0.28 ns |
-| Slow, 1.08 V, 125 C | -5.23 ns | 972 | 46 MHz | +0.60 ns |
-| Fast, 1.32 V, -40 C | +7.81 ns | 0 | 113 MHz | +0.08 ns |
+| Typical, 1.20 V, 25 C | +5.07 ns | 0 | 86 MHz | +0.29 ns |
+| Slow, 1.08 V, 125 C | -1.66 ns | 377 | 55 MHz | +0.77 ns |
+| Fast, 1.32 V, -40 C | +9.00 ns | 0 | 130 MHz | +0.03 ns |
 
 At room temperature and nominal supply the chip should run at the demo board's 60 MHz with
-about 18% margin. A hot, low-voltage worst case is good to about 46 MHz. (Run of `02316dd` with
-LibreLane 3.1.0.dev8: typical +1.71 ns, slow -7.19 ns.)
+about 44% margin. A hot, low-voltage worst case is good to about 55 MHz, so 60 MHz is not
+guaranteed there.
 
-The slow-corner critical path starts at the input filter enable register (`FILT`), goes
-through the pad filter select into a lane's tap multiplexers and on through the lane's
-instruction logic. Its delay is dominated by a few small gates driving long routed nets
-(0.14-0.28 pF). The flow still reports 71 max-slew and 43 max-capacitance warnings at the
-typical corner on nets like these.
+### What limits the slow corner
 
-Two ways to buy back the slow corner, if worst-case sign-off at 60 MHz becomes a goal: let
-the resizer optimise the slow corner (`DEFAULT_CORNER`), or register the filtered pad inputs
-before the lanes (one cycle of extra input latency, so the model and ISA timing would change).
+This analysis is from the full reports of an earlier build, run 49980222479 (`01cad75`,
+LibreLane 3.1.0rc1), with the same RTL but less timing repair: typical +2.98 ns, slow -5.23 ns. Each of the 972 failing endpoints is
+counted once, by its worst path.
+
+| Path starts at | Failing endpoints | Worst slack |
+|---|---:|---:|
+| Program counters, lanes 0 and 2 (instruction fetch) | 578 | -4.23 ns |
+| Host address register (`hp_addr`) | 231 | -5.23 ns |
+| Lane 1 output seen as a tap by another lane | 163 | -4.17 ns |
+
+No worst path starts at the input pads or their filters, so registering the filtered pads would
+not fix this corner. (An earlier version of this section said it would; that described an older
+build.) Two things do limit it:
+
+- **Shared shifters.** Yosys' SHARE pass merged the lanes' barrel shifters (15 merges). A merged
+  shifter must first know which instruction owns it, so its operand and shift-amount selects
+  wait for the stall logic and even for the host's restart write. In the RTL those run in
+  parallel with the shifter. The path from `hp_addr` through some 40 cells into a lane's CRC exists
+  only because of this.
+- **Margin lost in detailed routing.** The resizer stopped at +0.3 ns in its worst corner on
+  estimated wires. After routing, nets on critical paths carried about 12% more capacitance at
+  the median and 50% more at the 90th percentile, and the slow corner ended at -5.23 ns
+  (typical: +6.03 ns before routing, +2.98 ns after).
+
+Raising the resizer's margins recovers most of the second loss. All three builds have the same
+RTL and synthesised area:
+
+| Run | Setup / hold margin asked for | Typical setup | Slow setup (failing endpoints) | Fast hold |
+|---|---|---:|---:|---:|
+| 49980222479 | 0.5 and 0.3 / 0.1 and 0.05 ns | +2.98 ns | -5.23 ns (972) | +0.08 ns |
+| 51975822959 | 3.0 / 0.1 and 0.05 ns | +5.23 ns | -1.53 ns (588) | -0.09 ns (build failed) |
+| 51996322806 | 4.5 / 0.2 ns | +5.07 ns | -1.66 ns (377) | +0.03 ns |
+
+(Two values are after clock tree synthesis and after global routing.) Going from 3 to 4.5 ns cut
+the failing endpoints but not the worst slack, so more margin alone will not close the corner.
+In the last build the worst path is the host's register read, from `hp_addr` through the read
+multiplexer into the SPI output shift register.
+
+The shared shifters are still there: LibreLane 3.1.0 declares `SYNTH_SHARE_RESOURCES` but its
+synthesis script never reads it and always runs SHARE. Removing the merges needs an RTL rewrite
+of the shifters (same behaviour, written as explicit multiplexer stages).
 
 ## 3. What it took to get here
 
@@ -71,6 +103,8 @@ before the lanes (one cycle of extra input latency, so the model and ISA timing 
 | 8 | Slew, capacitance and timing repair after global routing | Flow complete, typical setup +1.71 ns. GitHub stopped the job at 6 h while it rendered the preview image |
 | 9 | Magic DRC step off (the precheck job runs IHP's KLayout DRC deck on the GDS) | Flow passed in 2 h 24 min on the public-repo runner; a CI summary step then failed the job (SIGPIPE) |
 | 10 | Summary step made report-only (`1afa74f`) | **gds, precheck and gl_test pass.** gds 2 h 21 min, precheck 1 h 3 min, gl_test 3 min |
+| 11 | Resizer setup margin 3 ns, hold repair always allowed (`a4cce71`) | Slow corner -5.23 -> -1.53 ns; failed on one hold endpoint (-0.09 ns) |
+| 12 | Setup margin 4.5 ns, hold margin 0.2 ns (`86c782e`) | **gds, precheck and gl_test pass** with no hold violations. gds 1 h 42 min, precheck 50 min, gl_test 3 min |
 
 Run 8 step times on GitHub's 2-core runner: synthesis and placement 13 min, clock tree and
 post-CTS resizer 5 min, global routing with the two post-routing repairs 53 min, detailed
@@ -87,7 +121,7 @@ timed into the lane.
 
 Four lanes synthesise to 50.6% of the core with latch IMEM, but they do not route on three
 signal layers: Metal3 reached 97% in global routing and detailed routing failed. Three lanes
-cut wiring by about a quarter and route with Metal3 at 72%. The register map and the
+cut wiring by about a quarter and route with Metal3 at 72-79%. The register map and the
 encodings keep a fourth lane slot, so a later chip with more routing could add it back without
 changing programs or host code.
 

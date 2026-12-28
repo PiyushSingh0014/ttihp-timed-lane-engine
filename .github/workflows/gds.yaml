@@ -49,8 +49,15 @@ jobs:
             if [ -f "${c}max.rpt" ]; then
               echo "--- setup slack histogram (ns, rounded down) of the reported paths"
               awk '/slack \(VIOLATED\)/ {printf "%d\n", $1 - 0.999}' "${c}max.rpt" | sort -n | uniq -c | head -n 20
+              echo "--- failing setup endpoints by register (worst slack, count, from -> to)"
+              nl=(runs/wokwi/final/nl/*.nl.v)
+              [ -f "${nl[0]:-}" ] && python3 scripts/timing_groups.py "${c}max.rpt" "${nl[0]}"
               echo "--- worst setup path"
               awk '/^Startpoint:/ {n++} n==1' "${c}max.rpt" | head -n 160
+            fi
+            if [ -f "${c}min.rpt" ]; then
+              echo "--- worst hold path"
+              awk '/^Startpoint:/ {n++} n==1' "${c}min.rpt" | head -n 80
             fi
             if [ -f "${c}checks.rpt" ]; then
               echo "--- max slew / cap / fanout violators"
