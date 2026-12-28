@@ -1,4 +1,4 @@
-# Blind protocol exercise (Phase D5)
+# Blind protocol exercise
 
 The question this answers: can the Timed-Lane Engine speak a protocol that nobody had in mind
 when the instruction set was frozen (5 December 2026), using only the public documentation
@@ -54,16 +54,16 @@ None of these stopped the protocol from working; each moved a small job to the h
 
 ## Results
 
-The tests ran in R2 on the person's PC on 2026-12-16 (commit a0210c8):
+The tests ran on 2026-12-16 (commit a0210c8):
 `model/tests/test_blind.py` on the golden model and the `blind_dshot_wiegand` lockstep
 scenario, which checks the RTL against the model on every pad, every clock.
 
 | Protocol | Model test | RTL lockstep | Notes |
 |---|---|---|---|
 | DShot600 | pass, first run | pass, first run | no change needed after writing from the docs |
-| SENT | pass, first run | (model only) | no change needed |
+| SENT | pass, first run | pass (added later, scenario `blind_sent_tx`) | no change needed |
 | Wiegand 26 | pass, first run | pass, first run | no change needed |
 
 All three programs worked the first time they ran, with no fixes. The 3 failures in the
-same R2 run were in other Phase D tests (an I2C host-driver race, an SPI test set-up and a
+same run were in other tests (an I2C host-driver race, an SPI test set-up and a
 CAN test start-up pulse), not in the blind programs.

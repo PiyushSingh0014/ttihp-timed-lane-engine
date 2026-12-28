@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="How the NCO makes bit ticks and how a resynchronisation moves them">
+<title>How the NCO makes bit ticks and how a resynchronisation moves them</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3b4552"/></marker></defs>
+<rect width="960" height="330" fill="#ffffff"/>
+<text x="20" y="26" font-size="13" text-anchor="start" fill="#1d2530" font-weight="bold">NCO phase over three bits: the sender runs slightly fast, so its second edge arrives early</text>
+<line x1="110" y1="210" x2="930" y2="210" stroke="#5f6b7a" stroke-width="1.2"/>
+<line x1="110" y1="60" x2="110" y2="210" stroke="#5f6b7a" stroke-width="1.2"/>
+<text x="102" y="65" font-size="11.5" text-anchor="end" fill="#3b4552">1 bit</text>
+<text x="102" y="214" font-size="11.5" text-anchor="end" fill="#3b4552">0</text>
+<line x1="110" y1="97.5" x2="930" y2="97.5" stroke="#c98a1b" stroke-width="1" stroke-dasharray="5 4"/>
+<text x="102" y="101.5" font-size="11.5" text-anchor="end" fill="#3b4552">sample point</text>
+<line x1="110" y1="135" x2="930" y2="135" stroke="#9aa5b1" stroke-width="1" stroke-dasharray="2 4"/>
+<text x="102" y="139" font-size="11.5" text-anchor="end" fill="#3b4552">half bit</text>
+<line x1="130" y1="210" x2="390" y2="60" stroke="#3c8c57" stroke-width="2.4"/>
+<line x1="390" y1="60" x2="390" y2="210" stroke="#3c8c57" stroke-width="1.4" stroke-dasharray="3 3"/>
+<line x1="260" y1="210" x2="260" y2="224" stroke="#7d56a8" stroke-width="2.2"/>
+<text x="260" y="240" font-size="12" text-anchor="middle" fill="#7d56a8" font-weight="bold">@m</text>
+<line x1="325" y1="210" x2="325" y2="224" stroke="#c98a1b" stroke-width="2.2"/>
+<text x="325" y="240" font-size="12" text-anchor="middle" fill="#c98a1b" font-weight="bold">@s</text>
+<line x1="390" y1="210" x2="390" y2="224" stroke="#4a6fa5" stroke-width="2.2"/>
+<text x="390" y="240" font-size="12" text-anchor="middle" fill="#4a6fa5" font-weight="bold">@b</text>
+<line x1="390" y1="210" x2="624" y2="75" stroke="#3c8c57" stroke-width="2.4"/>
+<line x1="520" y1="210" x2="520" y2="224" stroke="#7d56a8" stroke-width="2.2"/>
+<text x="520" y="240" font-size="12" text-anchor="middle" fill="#7d56a8" font-weight="bold">@m</text>
+<line x1="585" y1="210" x2="585" y2="224" stroke="#c98a1b" stroke-width="2.2"/>
+<text x="585" y="240" font-size="12" text-anchor="middle" fill="#c98a1b" font-weight="bold">@s</text>
+<line x1="624" y1="75" x2="624" y2="60" stroke="#a33b3b" stroke-width="2"/>
+<line x1="624" y1="60" x2="624" y2="210" stroke="#3c8c57" stroke-width="1.4" stroke-dasharray="3 3"/>
+<line x1="624" y1="210" x2="624" y2="224" stroke="#4a6fa5" stroke-width="2.2"/>
+<text x="624" y="240" font-size="12" text-anchor="middle" fill="#4a6fa5" font-weight="bold">@b</text>
+<line x1="624" y1="210" x2="884" y2="60" stroke="#3c8c57" stroke-width="2.4"/>
+<line x1="754" y1="210" x2="754" y2="224" stroke="#7d56a8" stroke-width="2.2"/>
+<text x="754" y="240" font-size="12" text-anchor="middle" fill="#7d56a8" font-weight="bold">@m</text>
+<line x1="819" y1="210" x2="819" y2="224" stroke="#c98a1b" stroke-width="2.2"/>
+<text x="819" y="240" font-size="12" text-anchor="middle" fill="#c98a1b" font-weight="bold">@s</text>
+<text x="634" y="46" font-size="11.5" text-anchor="start" fill="#a33b3b">soft sync adds the missing phase (at most SJW)</text>
+<path d="M110 262H130V292H624.0V262H930" fill="none" stroke="#1d2530" stroke-width="2"/>
+<text x="102" y="282" font-size="11.5" text-anchor="end" fill="#3b4552">line</text>
+<text x="134" y="318" font-size="11.5" text-anchor="start" fill="#3b4552">edge 1: hard sync starts the bit clock</text>
+<text x="628" y="318" font-size="11.5" text-anchor="start" fill="#3b4552">edge 2: early by 0.1 bit</text>
+</svg>

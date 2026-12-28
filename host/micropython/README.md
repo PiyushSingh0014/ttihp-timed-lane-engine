@@ -10,7 +10,7 @@
 ```python
 from tle_rp2350 import SpiPort, demo_i2c_scan
 import hostlib
-port = SpiPort(sck=..., mosi=..., miso=..., cs_n=...)   # GPIOs of ui_in5, ui_in7, uo_out7, ui_in6
+port = SpiPort(sck=22, mosi=24, miso=40, cs_n=23)   # demo board v3: ui_in5, ui_in7, uo_out7, ui_in6
 print([hex(a) for a in demo_i2c_scan(port)])
 ```
 

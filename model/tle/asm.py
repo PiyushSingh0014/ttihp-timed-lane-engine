@@ -6,7 +6,7 @@ The output is a load image: an ordered list of host register writes
 
     python -m tle.asm examples/uart_tx.tla -o uart_tx.json --c uart_tx.h
 
-See docs/isa.md for the language reference.
+See docs/assembler.md for the language reference.
 """
 
 import argparse

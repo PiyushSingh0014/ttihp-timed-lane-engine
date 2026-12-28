@@ -1,22 +1,79 @@
 # Verification
 
-How the Timed-Lane Engine is checked, and what each check proves. Everything here runs
-from the repository with free tools; the run scripts `R2` (simulation) and `R6` (deep
-verification) in the project runbook run all of it.
+This page describes how the Timed-Lane Engine was checked, what each check proves, which bugs were
+found and what has not been checked. Everything runs from the repository with free tools.
 
-| Layer | What | Where | Run |
+## 1. Strategy and results
+
+The specification is a program: a cycle-accurate model in Python
+([`model/tle/model.py`](../model/tle/model.py)). That turns verification into two separate questions.
+
+- **Does the design do the right thing?** The protocol programs run on the model against device models and
+  decoders that were written from the protocol specifications and share no code with the model.
+- **Is the RTL the same design?** The Verilog must match the model on every pad on every clock, under the
+  same programs and under constrained-random ones.
+
+Properties that simulation cannot settle, such as "never" and "for every polynomial", are proved
+formally. The final layout is then checked by the Tiny Tapeout flow.
+
+| Layer | What is checked | Result | Where |
 |---|---|---|---|
-| Golden model | Cycle-accurate Python model = the specification | `model/tle/model.py` | - |
-| Protocol tests | Every example program against an independent bus model or reference decoder | `model/tests/test_examples.py`, `test_protocols.py`, `test_blind.py`, `test_hostlib.py` | `pytest` |
-| Lockstep | RTL (Icarus) vs model, every pad, every cycle: 24 directed scenarios + 2 x 12 constrained-random seeds | `model/tests/test_lockstep.py` | `pytest` |
-| Golden waveforms | Every directed scenario must reproduce its stored pad waveform exactly | `model/tests/test_golden.py`, `model/tests/golden/` | `pytest` |
-| Formal proofs | FIFOs, bit stuffing, CRC, pad safety proved for every program and host behaviour | `formal/` | `python3 formal/run_formal.py` |
-| Planted bugs | 9 bugs put into the RTL one at a time; the proofs must catch each | `formal/run_formal.py` | same |
-| Coverage | Which behaviours the lockstep stimulus exercises | `model/tests/coverage.py`, [`coverage.md`](coverage.md) | `python tests/coverage_report.py` |
-| Pin-level | Tiny Tapeout cocotb test, RTL and gate-level netlist | `test/` | `make` |
-| FPGA | The RTL on a ZedBoard or ZCU104; a self-test loads a program through the real host port | `fpga/`, [`fpga.md`](fpga.md) | Vivado, `model/tests/test_fpga.py` (simulation) |
+| Protocol tests | 18 programs for known protocols, and 3 for protocols picked after the freeze, against independent references | pass | `model/tests/test_examples.py`, `test_protocols.py`, `test_blind.py` |
+| Host library | Every driver class against the same device models, one of them through the real SPI pins | pass | `model/tests/test_hostlib.py` |
+| Lockstep | RTL against model, every pad, every clock: 24 directed scenarios and 24 random seeds | pass | `model/tests/test_lockstep.py` |
+| Golden waveforms | 24 scenarios reproduce their stored pad waveforms exactly | 24 of 24 | `model/tests/test_golden.py` |
+| Formal proofs | FIFOs, bit stuffing, CRC and pad safety for all inputs; one reachability task | 5 of 5 | `formal/` |
+| Planted bugs | 9 deliberate RTL bugs that the proofs must notice | 9 of 9 caught | `formal/run_formal.py` |
+| Functional coverage | 176 behaviours, measured on the lockstep stimulus | 175 (99%) | [`coverage.md`](coverage.md) |
+| Pin-level, RTL | Host port and UART through the chip's pins, cocotb | 3 of 3 | `test/` |
+| Pin-level, gates | The same tests on the netlist after place and route | 3 of 3 | `gl_test` job |
+| Layout | Precheck with IHP's KLayout DRC deck, LVS, antenna, hold timing | pass | `gds` and `precheck` jobs, [`area.md`](area.md) |
 
-## Formal proofs (Phase E1)
+The simulation suite is 125 pytest tests and 3 cocotb tests. The last full run of simulation, proofs,
+coverage and golden waveforms was on 17 December 2026 at commit `082ea8a`. The RTL, model, programs and tests
+have not changed since. The gate-level and layout results are from the build of `main` at `4c06112`
+([run 52264480622](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine/actions/runs/52264480622),
+28 December 2026).
+
+## 2. Bugs found
+
+| Found by | Bug | What was done |
+|---|---|---|
+| Pin-level cocotb test, week 1 | **Host port:** it removed a word from the RX FIFO when a read started, so a read that ended early lost data | A word is now removed only after its 32nd bit has been clocked out. The lockstep scenario `rxf_single_and_aborted_reads` covers it |
+| Work on the model, before the freeze | **Instruction set:** a one-bit buffer in front of the encoder let a pending stuff bit collide with an end-of-frame symbol | `out enc` and `set sym` now complete at the bit boundary and wait for stuff bits |
+| Formal proof `stuff` | **Bit stuffer:** if a program turns stuffing back on in the middle of a run that is already longer than N, no stuff bit is sent until the run ends | Not fixed in this version. It is documented as a rule, "start stuffed frames with `sync chain`", which every example follows (section 5) |
+| USB transmitter to receiver loopback | **Program:** `usb_ls_tx` showed an end-of-packet level for up to one bit when its drivers turned on | It now sets the idle level first |
+| I2C driver test | **Host library:** the driver returned before the STOP condition was on the bus | The driver waits for the lane to take a do-nothing word after the STOP |
+| CAN transmitter to receiver loopback | **System:** pads are low after reset, which is a dominant level in CAN, so a receiver saw a start of frame | Documented: keep the transceiver in standby until the lanes run |
+| Post-route timing, 26 December | **Layout:** one hold violation of 0.09 ns in the fast corner | More hold margin in the build settings; the final build has none |
+
+## 3. Protocol tests
+
+Each program in `examples/` runs on the model with a bus partner from
+[`buses.py`](../model/tests/buses.py) or a decoder from [`refs.py`](../model/tests/refs.py). These know the
+protocol, not the chip. They include an I2C target that stretches the clock, a JTAG TAP, an ARM SWD port that
+checks parity, a 1-Wire thermometer and a CAN decoder that removes stuff bits itself. The tests cover
+error paths as well: a missing acknowledge, lost arbitration, a corrupted CRC that must not be acknowledged,
+deselecting in the middle of a byte, and senders whose clock is off by up to the limit of their standard.
+[`protocols.md`](protocols.md) lists what each program is checked against.
+
+Three programs were written for protocols chosen after the design was frozen, from public documents only.
+All three worked on their first run. [`blind.md`](blind.md) describes this and the limits it showed.
+
+## 4. Lockstep: RTL against model
+
+`test_lockstep.py` records the pad inputs of a scenario, applies them to the RTL in Icarus Verilog and
+compares all 24 output values (`uo_out`, `uio_out`, `uio_oe`) with the model on every clock. The scenarios load their
+programs through the SPI pins, so the host port is tested all the time. There are three kinds:
+
+- 24 directed scenarios, which between them run every example program;
+- 12 seeds of random instructions, settings, routes and inputs;
+- 12 seeds of `random_chain_scenario`, where the coding-chain and clock settings fit together and the encoder is
+  looped back into the receiver, so that the deep states are reached.
+
+The simulated RTL is the one that is built, including the latch-based program memory.
+
+## 5. Formal proofs
 
 SymbiYosys with the z3 solver, k-induction (`mode prove`): a PASS is a proof for all time,
 not a bounded search. Properties live in two include files that the RTL pulls in only when
@@ -68,13 +125,13 @@ those the k-induction proof must fail on a pad property (any `PADCFG` value is r
 
 All five proofs pass and all nine bugs are caught (about 2.5 minutes on a 4-core machine).
 
-**Finding.** The stuffer's run counter keeps counting while stuffing is off (`sync nostuff`)
+**A finding from the proofs.** The stuffer's run counter keeps counting while stuffing is off (`sync nostuff`)
 and saturates at 7; only `sync chain`, `set sym` or a restart clears it. If a program turned
 stuffing back on with `sync stuff` in the middle of a run already longer than N, no stuff bit
 would be inserted until the run broke. That is why the `stuff` proof starts from a chain reset.
 Every example program starts its frames with `sync chain`, so none is affected, and
-`docs/isa.md` now says to do so. Comparing `tx_run >= stuff_n` instead of `==` in the RTL and
-model would remove the restriction; it is a candidate for the next RTL change.
+[`isa.md`](isa.md) says to do so. Comparing `tx_run >= stuff_n` instead of `==` in the RTL and
+model would remove the restriction in a later version.
 
 **Tools.** `formal/run_formal.py` uses a native SymbiYosys install if one is on `PATH`,
 otherwise the pip packages `yowasp-yosys` (Yosys and SymbiYosys compiled to WebAssembly) and
@@ -87,7 +144,7 @@ python3 formal/run_formal.py lane:stuff   # one task
 python3 formal/run_formal.py --keep work  # keep counterexample traces (VCD) in ./work
 ```
 
-## Coverage (Phase E2)
+## 6. Coverage
 
 `model/tests/coverage.py` wraps the model's lane step (without changing the model) and
 records 176 behaviour bins: every opcode, every jump condition taken and not taken, every
@@ -104,7 +161,7 @@ configuration words almost never form a working coding chain. A second generator
 the RX chain, a weighted instruction mix), raised that to 168, and the 12 new seeds pass
 lockstep. The current numbers and the remaining holes are in [`coverage.md`](coverage.md).
 
-## Golden waveforms (Phase E3)
+## 7. Golden waveforms
 
 `model/tests/golden/<scenario>.txt.gz` holds, for each of the 24 directed lockstep scenarios
 (between them every example program, including the blind-protocol ones), the pad inputs and
@@ -117,3 +174,35 @@ The files are complete test vectors and can be replayed into the RTL or a gate-l
 without Python. To accept an intended change: `cd model && python tests/golden.py --update`,
 then review and commit. `python tests/golden.py --vcd DIR` writes one VCD per scenario for
 GTKWave.
+
+## 8. Gate-level simulation and layout checks
+
+On every build the `gl_test` job runs the three pin-level tests on the netlist that comes out of place and route,
+with the foundry's cell models. They read the ID register over SPI, load a program into the latch memory, send four
+bytes by UART and receive four bytes back on a second lane. This checks that synthesis, the clock gates and the
+latches kept the behaviour. It is a functional simulation without wire delays. Timing is covered by static timing
+analysis in three corners, reported in [`area.md`](area.md#2-timing).
+
+The `precheck` job runs Tiny Tapeout's checks on the final GDS, including IHP's KLayout design-rule deck. LVS and antenna
+checks run inside the flow and report no errors.
+
+## 9. What has not been checked
+
+- **No hardware.** Nothing has run on silicon or on an FPGA yet. The [FPGA prototype](fpga.md) is simulated, but it has not been built or tried
+  on a board, and the host library has not run on an RP2350.
+- **Real devices.** The bus partners are models written from specifications. A real USB hub or CAN network may do things
+  they do not. USB is checked at packet level; there is no enumeration.
+- **Timing at the slow corner.** 60 MHz is not met at 1.08 V and 125 °C. The limit there is about 55 MHz.
+- **Gate-level depth.** The gate-level tests cover the host port and UART, not every protocol.
+- **One coverage hole.** No stimulus reaches a soft sync with an edge outside the window.
+- **Lane control flow is not proved formally.** The proofs cover the FIFOs, stuffing, CRC and pads. The rest of the lane rests on lockstep.
+
+## 10. Running it
+
+```sh
+pip install -r test/requirements.txt yowasp-yosys z3-solver   # and Icarus Verilog
+cd model && python -m pytest -q                         # models, lockstep, golden waveforms (about 5 minutes)
+python tests/coverage_report.py                         # coverage
+cd ../test && make                                      # cocotb, RTL
+python3 ../formal/run_formal.py                         # proofs and planted bugs (about 3 minutes)
+```

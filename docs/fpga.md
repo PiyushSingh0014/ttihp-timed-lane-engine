@@ -1,4 +1,4 @@
-# FPGA prototype (Phase E4)
+# FPGA prototype
 
 The chip's own RTL (`src/`), unchanged, runs on an FPGA board so its programs can be tried on
 real wires before the silicon exists. Two boards are supported:
@@ -55,7 +55,8 @@ wired to those pins. Keep SCK at or below ~4 MHz, as on the chip.
 
 ## Build
 
-`R7_fpga.ps1` in the project runbook runs Vivado in batch mode on Windows:
+Run Vivado in batch mode from the root of the repository. The build has not been tried yet, so expect
+the timing at 60 MHz to need checking (use a lower `mhz` if it fails):
 
 ```
 vivado -mode batch -source fpga/build.tcl -tclargs <zedboard|zcu104> <out_dir> [mhz] [rom|-] [program 0|1]
