@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="Transmit and receive coding chains">
+<title>Transmit and receive coding chains</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3b4552"/></marker></defs>
+<rect width="960" height="330" fill="#ffffff"/>
+<text x="20" y="36" font-size="13" text-anchor="start" fill="#1d2530" font-weight="bold">Transmit (moves one bit per @b tick)</text>
+<rect x="20.0" y="50" width="130.0" height="78" rx="6" fill="#ffffff" stroke="#5f6b7a" stroke-width="1.4"/>
+<text x="85" y="85.125" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">out enc, 1</text>
+<text x="85" y="101.625" font-size="11" text-anchor="middle" fill="#3b4552">bit from OSR</text>
+<rect x="178.0" y="50" width="130.0" height="78" rx="6" fill="#e6f4ea" stroke="#3c8c57" stroke-width="1.4"/>
+<text x="243" y="85.125" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">CRC / LFSR</text>
+<text x="243" y="101.625" font-size="11" text-anchor="middle" fill="#3b4552">any poly, 1-32 bits</text>
+<path d="M150 89 L178 89" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="336.0" y="50" width="130.0" height="78" rx="6" fill="#e6f4ea" stroke="#3c8c57" stroke-width="1.4"/>
+<text x="401" y="76.875" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">Bit stuffer</text>
+<text x="401" y="93.375" font-size="11" text-anchor="middle" fill="#3b4552">after N ones or</text>
+<text x="401" y="109.875" font-size="11" text-anchor="middle" fill="#3b4552">N equal bits</text>
+<path d="M308 89 L336 89" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="494.0" y="50" width="130.0" height="78" rx="6" fill="#e6f4ea" stroke="#3c8c57" stroke-width="1.4"/>
+<text x="559" y="76.875" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">Line encoder</text>
+<text x="559" y="93.375" font-size="11" text-anchor="middle" fill="#3b4552">NRZ, NRZI,</text>
+<text x="559" y="109.875" font-size="11" text-anchor="middle" fill="#3b4552">Manchester</text>
+<path d="M466 89 L494 89" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="652.0" y="50" width="130.0" height="78" rx="6" fill="#e6f4ea" stroke="#3c8c57" stroke-width="1.4"/>
+<text x="717" y="85.125" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">Invert, diff</text>
+<text x="717" y="101.625" font-size="11" text-anchor="middle" fill="#3b4552">pin and pin + 1</text>
+<path d="M624 89 L652 89" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="810.0" y="50" width="130.0" height="78" rx="6" fill="#ffffff" stroke="#5f6b7a" stroke-width="1.4"/>
+<text x="875" y="85.125" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">Lane pin</text>
+<text x="875" y="101.625" font-size="11" text-anchor="middle" fill="#3b4552">enc_pin</text>
+<path d="M782 89 L810 89" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="20" y="196" font-size="13" text-anchor="start" fill="#1d2530" font-weight="bold">Receive (samples at each @s tick)</text>
+<rect x="20.0" y="210" width="130.0" height="78" rx="6" fill="#ffffff" stroke="#5f6b7a" stroke-width="1.4"/>
+<text x="85" y="245.125" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">Sync tap</text>
+<text x="85" y="261.625" font-size="11" text-anchor="middle" fill="#3b4552">any of 32 sources</text>
+<rect x="178.0" y="210" width="130.0" height="78" rx="6" fill="#e6f4ea" stroke="#3c8c57" stroke-width="1.4"/>
+<text x="243" y="228.625" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">Readback</text>
+<text x="243" y="245.125" font-size="11" text-anchor="middle" fill="#3b4552">sets mismatch if</text>
+<text x="243" y="261.625" font-size="11" text-anchor="middle" fill="#3b4552">line differs from</text>
+<text x="243" y="278.125" font-size="11" text-anchor="middle" fill="#3b4552">what we drive</text>
+<path d="M150 249 L178 249" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="336.0" y="210" width="130.0" height="78" rx="6" fill="#e6f4ea" stroke="#3c8c57" stroke-width="1.4"/>
+<text x="401" y="245.125" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">Line decoder</text>
+<text x="401" y="261.625" font-size="11" text-anchor="middle" fill="#3b4552">NRZ, NRZI</text>
+<path d="M308 249 L336 249" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="494.0" y="210" width="130.0" height="78" rx="6" fill="#e6f4ea" stroke="#3c8c57" stroke-width="1.4"/>
+<text x="559" y="236.875" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">Destuffer</text>
+<text x="559" y="253.375" font-size="11" text-anchor="middle" fill="#3b4552">drops stuff bits,</text>
+<text x="559" y="269.875" font-size="11" text-anchor="middle" fill="#3b4552">sets stuff_err</text>
+<path d="M466 249 L494 249" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="652.0" y="210" width="130.0" height="78" rx="6" fill="#e6f4ea" stroke="#3c8c57" stroke-width="1.4"/>
+<text x="717" y="245.125" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">CRC / LFSR</text>
+<text x="717" y="261.625" font-size="11" text-anchor="middle" fill="#3b4552">jmp crc_ok</text>
+<path d="M624 249 L652 249" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="810.0" y="210" width="130.0" height="78" rx="6" fill="#ffffff" stroke="#5f6b7a" stroke-width="1.4"/>
+<text x="875" y="245.125" font-size="12.5" text-anchor="middle" fill="#1d2530" font-weight="bold">in dec</text>
+<text x="875" y="261.625" font-size="11" text-anchor="middle" fill="#3b4552">bit to ISR</text>
+<path d="M782 249 L810 249" fill="none" stroke="#3b4552" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="20" y="316" font-size="12" text-anchor="start" fill="#3b4552">There is one CRC register per lane; crc src= selects whether it follows the transmit or the receive bits.</text>
+</svg>

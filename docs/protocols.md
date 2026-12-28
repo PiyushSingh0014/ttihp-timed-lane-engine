@@ -14,7 +14,7 @@ what the host library sends and receives.
 
 | Program | Lane | Pins | Words | Checked against |
 |---|---|---|---|---|
-| `uart_tx`, `uart_rx` | 0, 1 | uo0 / ui0 | 1 byte each | reference UART encoder/decoder, ±2.5% baud error |
+| `uart_tx`, `uart_rx` | 0, 1 | uo0 / ui0 | 1 byte each | reference UART encoder/decoder, sender 2.5% fast to 2% slow |
 | `spi_master` | 2 | uo1 SCK, uo2 MOSI, ui1 MISO | 1 byte each | loopback |
 | `ws2812`, `joybus`, `manchester_tx`, `ps2_rx` | | | | pulse-width / reference decoders |
 | `can_tx` | 0 | uo0 TX, ui0 RX | frame bits | reference stuffing and CRC-15, ACK, arbitration loss |

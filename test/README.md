@@ -1,47 +1,29 @@
-# Sample testbench for a Tiny Tapeout project
+# Pin-level tests
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+[cocotb](https://docs.cocotb.org/en/stable/) tests that drive the chip only through its pins, as the demo board does.
+They load programs from [`examples/`](../examples) over the SPI host port and check the protocol pins:
 
-## Setting up
+| Test | Checks |
+|---|---|
+| `test_id_register` | all `uio` pads are inputs after reset, and the ID register reads "TLE1" |
+| `test_uart_tx` | lane 0 sends four bytes that decode correctly on `uo_out[0]` |
+| `test_uart_loopback` | lane 1 receives what lane 0 sends, and the host reads it back |
 
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
+The cycle-by-cycle comparison with the golden model and the tests of every other protocol are in
+[`model/tests`](../model/tests); [`docs/verification.md`](../docs/verification.md) gives the overview.
 
-## How to run
-
-To run the RTL simulation:
+## Running
 
 ```sh
-make -B
+pip install -r requirements.txt      # and Icarus Verilog
+make -B                              # RTL
 ```
 
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
-
-Then run:
+The gate-level version runs in the `gl_test` job of the `gds` workflow. To run it locally, copy the netlist of a finished
+build to `gate_level_netlist.v`, set `PDK_ROOT`, and run:
 
 ```sh
 make -B GATES=yes
 ```
 
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
-
-```sh
-make -B FST=
-```
-
-This will generate `tb.vcd` instead of `tb.fst`.
-
-## How to view the waveform file
-
-Using GTKWave
-
-```sh
-gtkwave tb.fst tb.gtkw
-```
-
-Using Surfer
-
-```sh
-surfer tb.fst
-```
+Both write waveforms to `tb.fst`, which GTKWave (`gtkwave tb.fst tb.gtkw`) and Surfer can open.

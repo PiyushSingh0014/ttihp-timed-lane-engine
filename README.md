@@ -6,36 +6,59 @@ A reprogrammable protocol-emulator ASIC for Tiny Tapeout (IHP 130 nm, 8x4 tiles)
 the Jane Street protocol-emulator competition. Three timed lanes run small programs with an
 NCO/DPLL timebase and a hardware coding chain (CRC, bit stuffing, NRZI, Manchester,
 differential, readback), so one chip can speak UART, SPI, I2C, CAN, low-speed USB, PS/2,
-WS2812, Joybus, JTAG, SWD and protocols it was never designed for.
+WS2812, 1-Wire, JTAG, SWD and protocols it was never designed for.
+
+A CAN transmitter with stuffing, CRC, arbitration and acknowledge check is 30 instructions. A USB low-speed packet
+transmitter is 10.
+
+![Block diagram of the chip](docs/img/chip.svg)
+
+**Status (28 December 2026).** The RTL passes all simulation tests, formal proofs and gate-level tests, and the layout
+passes the Tiny Tapeout precheck. Timing is met at 60 MHz in typical conditions; the hot, low-voltage worst case allows about 55 MHz.
+Nothing has run on hardware yet.
+
+## Documentation
+
+| Read this | For |
+|---|---|
+| [Architecture](docs/architecture.md) | what is on the chip, how a lane works and why it was designed this way |
+| [Instruction set manual](docs/isa.md) | exact behaviour of instructions, registers and the host port |
+| [Assembler guide](docs/assembler.md) | writing, building and loading programs, with worked examples |
+| [Protocol programs](docs/protocols.md) | what each example does and its host interface |
+| [Blind protocols](docs/blind.md) | three protocols added after the design was frozen, and the limits they showed |
+| [Verification](docs/verification.md) | strategy, results, bugs found and what has not been checked |
+| [Area and timing](docs/area.md) | results after place and route |
+| [Wiring notes](docs/wiring.md) | connecting real parts |
+| [FPGA prototype](docs/fpga.md) | running the RTL on a ZedBoard or ZCU104 |
+| [How AI was used](docs/ai-use.md) | disclosure |
+| [Datasheet page](docs/info.md) | the page for the Tiny Tapeout datasheet |
+
+## Repository map
 
 | Path | What |
 |---|---|
-| [`docs/isa.md`](docs/isa.md) | Instruction set and register map (v1) |
-| [`docs/protocols.md`](docs/protocols.md) | Each protocol program, its host interface and what it is tested against |
-| [`docs/area.md`](docs/area.md) | Area and timing after place and route |
-| [`docs/verification.md`](docs/verification.md) | How it is verified: lockstep, golden waveforms, formal proofs, planted bugs, coverage |
-| [`docs/info.md`](docs/info.md) | Tiny Tapeout datasheet page |
-| `model/tle/` | `isa.py` (encodings, single source of truth), `model.py` (cycle-accurate golden model), `asm.py` (assembler) |
-| `examples/` | Assembly programs for each protocol |
-| `src/` | RTL: `tt_um_piyushsingh0014_tle.v` (top), `tle_lane.v`, generated `.vh` headers |
-| `model/tests/` | pytest: protocol tests on the model, lockstep RTL vs model on every pad, every cycle, golden waveforms; coverage report |
-| [`docs/fpga.md`](docs/fpga.md), `fpga/` | FPGA prototype on ZedBoard or ZCU104, with a built-in self-test |
-| `formal/` | SymbiYosys proofs (FIFOs, bit stuffing, CRC, pad safety) and the planted-bug check |
-| `model/tle/hostlib.py`, `host/micropython/` | Host library (PC and RP2350 MicroPython) with one driver class per protocol program |
+| `src/` | RTL: `tt_um_piyushsingh0014_tle.v` (top), `tle_lane.v`, generated `.vh` headers; build settings and timing constraints |
+| `model/tle/` | `isa.py` (encodings, single source of truth), `model.py` (cycle-accurate golden model), `asm.py` (assembler), `hostlib.py` (host library) |
+| `examples/` | assembly programs, one per protocol |
+| `model/tests/` | pytest: protocol tests, RTL against model, golden waveforms, coverage |
+| `formal/` | SymbiYosys proofs and the planted-bug check |
 | `test/` | cocotb pin-level tests for the Tiny Tapeout flow |
-| `synth/area.py` | Yosys block synthesis and area report |
+| `host/micropython/` | SPI port for the host library on the RP2350 |
+| `fpga/` | FPGA top levels with a built-in self-test |
+| `synth/`, `scripts/` | area report, header generator, timing report helper |
 
 ## Quick start
 
 ```sh
+pip install -r test/requirements.txt             # pytest and cocotb; also install iverilog
 cd model
-python -m pytest -q                              # model, lockstep RTL vs model (needs iverilog)
+python -m pytest -q                              # model, lockstep RTL vs model
 PYTHONPATH=. python -m tle.asm ../examples/can_tx.tla -l   # assemble and list a program
-cd ../test && make                               # cocotb tests
+python tests/coverage_report.py                  # coverage of the lockstep stimulus
 python3 ../synth/area.py                         # area report (needs yosys)
 python3 ../formal/run_formal.py                  # formal proofs (pip install yowasp-yosys z3-solver)
-python tests/coverage_report.py                  # coverage of the lockstep stimulus (from model/)
 python3 ../scripts/gen_vh.py                     # regenerate src/*.vh after editing isa.py
+cd ../test && make                               # cocotb tests
 ```
 
 ## What is Tiny Tapeout?

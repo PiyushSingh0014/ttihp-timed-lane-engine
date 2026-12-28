@@ -1,9 +1,12 @@
 # Timed-Lane Engine ISA v1
 
-Status: **v1, frozen 2026-12-05** (week 1). The executable specification is the golden model,
+Status: **v1, frozen 2026-12-05**. The executable specification is the golden model,
 [`model/tle/model.py`](../model/tle/model.py); encodings and register fields come from
 [`model/tle/isa.py`](../model/tle/isa.py), which also generates the RTL headers. Where this
 document and the model disagree, the model wins and this document has a bug.
+
+This is the reference manual. [`architecture.md`](architecture.md) explains the design and shows block diagrams,
+and [`assembler.md`](assembler.md) shows how to write programs.
 
 ## 1. Machine overview
 
@@ -135,8 +138,8 @@ end-of-frame symbol always lands after the last stuffed bit.
 the sticky `mismatch` flag when the sample differs from the lane's own `enc_pin` (this is CAN
 and I2C arbitration and collision detection); decode NRZ/NRZI; drop stuff bits (setting the
 sticky `stuff_err` flag if a stuff bit has the wrong value); update the CRC; and place the bit
-in the holding register for `in dec`. Manchester RX is NRZ sampled at 3/4 bit with the DPLL
-tracking mid-bit transitions.
+in the holding register for `in dec`. Manchester can be received as NRZ sampled at 3/4 bit with
+the DPLL tracking the mid-bit transitions; no example program does this yet.
 
 **CRC:** Galois LFSR, MSB of the `crc_width`-bit register first:
 `fb = crc[w-1] ^ bit; crc = (crc << 1) & mask; if fb: crc ^= poly`. Fed from TX data bits or
@@ -153,7 +156,7 @@ returns the register XORed with all-ones if `crc_xor_ones`. Covers parity (`x+1`
 - **Soft sync (DPLL):** on a qualifying edge with soft sync on, the phase error `e` (top 8 bits
   of the phase, signed: negative means the edge came early) is corrected by
   `clamp(e, -sjw, +sjw)` if `|e| <= window`. `sjw` and `window` are in 1/256 of a bit. This is
-  CAN's resynchronisation jump width, and with a window it tracks Manchester or NRZI data.
+  CAN's resynchronisation jump width; `usb_ls_rx.tla` uses it to follow NRZI data.
 - **Taps:** each of the 8 taps selects one of 32 sources: `ui_in[0..7]` (0-7), `uio_in[0..7]`
   (8-15), lane `k` pin `j` (16 + 2k + j, for lane chaining; 22-23 read 0 because lane 3 is
   not built), event flag `i` (24 + i).
@@ -194,32 +197,90 @@ synchroniser; writes work up to about clk/6.
 
 IMEM is a latch array and is not cleared by reset: load a lane's program before enabling it.
 
-Lane registers (offsets): `0x00` SHIFTCTL, `0x01` PINCTL, `0x02`/`0x03` TAPS, `0x04`/`0x05` NCO
-banks, `0x06` NCOSP (sample points, hard-sync preset), `0x07` DPLL (SJW, window), `0x08` CHAIN,
-`0x09` CRCPOLY, `0x0A` CRCRES, `0x0B`/`0x0C` MATCH (value, mask), `0x10` TXF (write), `0x11` RXF
-(read pops; 0 when empty), `0x12` FSTAT, `0x13` PC and flags, `0x14` X/Y, `0x15` ISR, `0x16` OSR,
-`0x17` CRC, `0x18` TSTAMP. Bit fields are listed in `FIELDS` in `model/tle/isa.py`.
+### Lane registers
+
+Offsets from `0x40 + 0x20*L`. Configuration registers read back what was written; unlisted bits read 0.
+
+| Register | Bits | Field | Meaning |
+|---|---|---|---|
+| `0x00` SHIFTCTL | [4:0] | `pull_thresh` | autopull and `ifempty` threshold; 0 = 32 |
+|  | [9:5] | `push_thresh` | autopush and `iffull` threshold; 0 = 32 |
+|  | [10] | `out_right` | `out` direction: 0 left (MSB first), 1 right |
+|  | [11] | `in_right` | `in` direction: 0 left, 1 right |
+|  | [12] | `autopull` | refill OSR from the TX FIFO |
+|  | [13] | `autopush` | push ISR to the RX FIFO |
+|  | [16:14] | `side_count` | bits of the side/delay field used by side-set, 0-5, including the enable bit |
+|  | [17] | `side_opt` | 1: the top side-set bit is a per-instruction enable |
+|  | [22:18] | `wrap_top` | last instruction of the loop |
+|  | [27:23] | `wrap_bottom` | first instruction of the loop |
+| `0x01` PINCTL | [2:0] | `out_base` | first lane pin of `out`/`mov` pins |
+|  | [6:3] | `out_count` | number of pins, 0-8 |
+|  | [9:7] | `set_base` | first lane pin of `set` pins |
+|  | [13:10] | `set_count` | number of pins, 0-8 |
+|  | [16:14] | `side_base` | first side-set pin |
+|  | [19:17] | `jmp_tap` | tap tested by `jmp pin` |
+|  | [22:20] | `sync_tap` | tap used for edges and by the RX chain |
+|  | [24:23] | `sync_edge` | qualifying edge: 0 none, 1 rise, 2 fall, 3 both |
+| `0x02` TAPS0 | [4:0], [12:8], [20:16], [28:24] | `tap0`-`tap3` | source number of each tap (section 6) |
+| `0x03` TAPS1 | [4:0], [12:8], [20:16], [28:24] | `tap4`-`tap7` | source number of each tap (section 6) |
+| `0x04` NCO0 | [23:0] | `inc0` | bank 0 rate, `round(f_tick / f_clk * 2^24)` |
+| `0x05` NCO1 | [23:0] | `inc1` | bank 1 rate |
+| `0x06` NCOSP | [7:0] | `sp0` | bank 0 sample point, 1/256 bit |
+|  | [15:8] | `sp1` | bank 1 sample point |
+|  | [23:16] | `hs_preset` | phase after a hard sync, 1/256 bit |
+| `0x07` DPLL | [7:0] | `sjw` | largest soft correction, 1/256 bit |
+|  | [15:8] | `window` | largest phase error that is corrected, 1/256 bit |
+| `0x08` CHAIN | [1] | `rx_en` | turn on the RX chain |
+|  | [3:2] | `tx_code` | 0 NRZ, 1 NRZI, 2 Manchester |
+|  | [4] | `rx_nrzi` | 0 NRZ, 1 NRZI |
+|  | [5] | `invert` | invert the line level, TX and RX |
+|  | [6] | `nrzi_one_toggles` | NRZI: 0 toggle on 0 (USB), 1 toggle on 1 |
+|  | [7] | `diff` | drive the complement on `enc_pin + 1` |
+|  | [10:8] | `enc_pin` | lane pin of the TX chain |
+|  | [13:11] | `stuff_n` | stuff after this many bits; 0 = off |
+|  | [14] | `stuff_identical` | 0 count ones (USB), 1 count identical bits (CAN) |
+|  | [15] | `rbk_en` | compare samples with the driven level |
+|  | [16] | `crc_src_rx` | CRC input: 0 TX bits, 1 RX bits |
+|  | [17] | `man_pol` | 1: a 1 is low then high (IEEE 802.3) |
+|  | [18] | `crc_init_ones` | `crc init` loads all ones |
+|  | [19] | `crc_xor_ones` | `mov` reads the CRC inverted |
+|  | [24:20] | `crc_width` | CRC width; 0 = 32 |
+| `0x09` CRCPOLY | [31:0] | `crc_poly` | polynomial without the top bit |
+| `0x0a` CRCRES | [31:0] | `crc_res` | expected register value for `crc_ok` |
+| `0x0b` MATCH0 | [15:0] | `match0` | value for `cmp 0` |
+|  | [31:16] | `mask0` | 1 = compare this bit |
+| `0x0c` MATCH1 | [15:0] | `match1` | value for `cmp 1` |
+|  | [31:16] | `mask1` | 1 = compare this bit |
+
+| Register | Access | Contents |
+|---|---|---|
+| `0x10` TXF | write | push one word to the TX FIFO; dropped if it is full |
+| `0x11` RXF | read | head of the RX FIFO, removed when its last bit has been read; 0 when empty |
+| `0x12` FSTAT | read | [2:0] words in the TX FIFO, [6:4] words in the RX FIFO, 0-4 each |
+| `0x13` PCFLAGS | read | [4:0] `PC`, [8] `mismatch`, [9] `stuff_err`, [10] `edge`, [11] `match`, [12] `crc_ok`, [13] armed, [14] NCO bank, [15] CRC running, [16] soft sync on, [17] hard sync armed |
+| `0x14` XY | read | [15:0] X, [31:16] Y |
+| `0x15` ISR, `0x16` OSR, `0x17` CRC | read | the raw registers |
+| `0x18` TSTAMP | read | [23:0] timebase at the last qualifying edge |
+
+To debug a program, stop the lane, then alternate a write to STEP with reads of PCFLAGS and XY.
+
+### Starting a program
+
+1. Disable the lane in CTRL (it is disabled after reset). CTRL holds the enable bits of all lanes, so keep the
+   others as they are.
+2. Write its configuration registers and its IMEM words.
+3. Write the PADCFG routes.
+4. Write CTRL with the lane's enable bit and its restart bit set together, for example `0x11` for lane 0.
+
+A restart clears everything dynamic in the lane: `PC`, X, Y, both shift registers, FIFOs, flags, NCO phase, pins and
+directions (all 0). OSR starts empty, stuffing starts enabled, and the program starts at address 0, not at the wrap target.
 
 ## 9. Assembler
 
-`python -m tle.asm prog.tla -l` lists; `-o image.json` and `--c image.h` write a load image
-(an ordered list of register writes). Syntax follows pioasm: labels, `.wrap_target`/`.wrap`,
-`side N`, `[delay]`, plus `@b`/`@s`/`@m` tick tags. Directives:
+Programs are written in assembly and turned into a list of register writes by `model/tle/asm.py`. The
+language, all directives and worked examples are in the [assembler guide](assembler.md).
 
-| Directive | Effect |
-|---|---|
-| `.lane N name` | start lane N's program and settings |
-| `.tick HZ [bank B]`, `.sample P%`, `.preset P%`, `.sjw P%`, `.window P%` | NCO and DPLL |
-| `.side_set N [opt]`, `.side_pins B`, `.out_pins B N`, `.set_pins B N` | lane pin groups |
-| `.tap I SRC`, `.jmp_pin T`, `.sync_pin T [rise/fall/both]` | inputs (`ui3`, `uio5`, `lane1.0`, `evt2`) |
-| `.out_shift left/right [auto] [N]`, `.in_shift ...` | shift direction, autopull/autopush |
-| `.encoder nrz/nrzi/manchester [pin P] [diff] [invert] [toggle_on_1] [man_pol]` | TX chain |
-| `.decoder nrz/nrzi [invert]`, `.stuff N ones/identical`, `.readback` | RX chain |
-| `.crc poly=P width=W init=zeros/ones xorout=zeros/ones residue=R src=tx/rx` | CRC |
-| `.match M VALUE [MASK]` | match registers |
-| `.pad PAD PIN [pp/od/os/inv]`, `.filter N PAD...`, `.clock HZ`, `.define` | chip-level |
-
-## 10. Changes from the draft in the approach report
+## 10. Changes from the first draft
 
 - Opcode map kept; JMP target is 5 bits (32-entry IMEM), condition 4 bits.
 - `out enc` and `set sym` complete at the bit boundary instead of loading a one-bit buffer
