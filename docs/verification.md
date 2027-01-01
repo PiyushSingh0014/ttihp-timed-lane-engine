@@ -201,7 +201,7 @@ checks run inside the flow and report no errors.
   on a board, and the host library has not run on an RP2350.
 - **Real devices.** The bus partners are models written from specifications. A real USB hub or CAN network may do things
   they do not. USB is checked at packet level; there is no enumeration.
-- **Timing at the slow corner.** 60 MHz is not met at 1.08 V and 125 °C. The limit there is about 50 MHz.
+- **Timing at the slow corner.** 60 MHz is not met at 1.08 V and 125 °C. The limit there is about 54 MHz.
 - **Gate-level depth.** The gate-level tests cover the host port, UART and one CAN frame, not every protocol.
 - **Training.** The proof covers a line code as it was described or recorded, with a correct bit clock. It says nothing about a signal
   that looks different. `test_neural.py` runs the limit together with the real clock recovery for four codes only.
