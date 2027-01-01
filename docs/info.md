@@ -1,6 +1,6 @@
 ## How it works
 
-The Timed-Lane Engine is a reprogrammable protocol emulator. It has three identical **lanes**. Each lane is a small
+The Timed-Lane Engine is a reprogrammable protocol emulator. It has three **lanes**. Each lane is a small
 processor that runs a program of up to 32 instructions, one per clock, and drives and samples pins with exact
 timing. A new protocol is a new program. Unlike a plain programmable I/O block, every lane also has:
 
@@ -8,6 +8,8 @@ timing. A new protocol is a new program. Unlike a plain programmable I/O block, 
   with hard and soft synchronisation;
 - a **coding chain**: CRC of any polynomial up to 32 bits, bit stuffing (USB and CAN styles), NRZ, NRZI and Manchester
   coding, differential outputs, and readback that detects lost arbitration;
+- a **trained decoder**: three small neurons and a table that turn a noisy signal into bits. They are trained on a PC, which also
+  proves how much noise they survive. Lane 0 can also repair a frame whose CRC is wrong;
 - eight **input taps**, each of which can watch any input, another lane's pins or an event flag;
 - two 4-word **FIFOs** to and from the host.
 

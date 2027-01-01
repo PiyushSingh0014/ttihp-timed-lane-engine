@@ -29,6 +29,8 @@ what the host library sends and receives.
 | `usb_ls_rx` | 0 | uio0 D-, uio1 D+ | packet bits + status | reference NRZI/stuffing encoder at ±1.5%, and `usb_ls_tx` loopback |
 | `blind/dshot600`, `blind/sent_tx`, `blind/wiegand_rx` | 0, 2, 1 | uo0 / uo4 / uio5-6 | see [blind.md](blind.md) | decoders written from the public docs only |
 | `can_rx` | 1 | ui0 RX, uo1 TX (ACK) | header + bit string | reference frames at 1% clock error, DLC 0/2/8, bad CRC; `can_tx` loopback |
+| `can_rx_repair` | 0 | ui0 RX | header + bit string + repair word | reference frames with damaged bits; listen only |
+| `usb_ls_rx_repair` | 0 | uio0 D-, uio1 D+ | packet bits + repair word + status | reference packets with damaged bits |
 
 ## I2C controller (`i2c_controller.tla`)
 
@@ -148,6 +150,27 @@ RX words per frame: word 0 holds the 15 bits SOF, ID, RTR, IDE, r0 in `[14:0]`; 
 data and CRC bits as one MSB-first string, 32 per word, the last word holding the rest in its
 low bits (19 + 8 x DLC bits). Event flag 4 = frame received and acknowledged, 5 = CRC error.
 Error frames and overload frames are not generated.
+
+## Receivers for noisy lines (`can_rx_repair.tla`, `usb_ls_rx_repair.tla`)
+
+These two use the trained decoder and frame repair in lane 0. They send the same bits to the host as the plain receivers,
+followed by a repair word that says which bits to flip; `hostlib.repair()` applies it. The CAN program never
+acknowledges a frame, because a repaired frame should not be confirmed to its sender.
+
+Frames received correctly on the golden model (75 CAN frames and 60 USB packets per line):
+
+| Line | Plain receiver | Trained decoder | Decoder and repair |
+|---|---:|---:|---:|
+| CAN, edges jitter by 12% of a bit (one sigma) | 5% | 95% | 96% |
+| CAN, 15% | 1% | 76% | 80% |
+| CAN, 3% jitter and false pulses in 3% of the bits | 25% | 100% | 100% |
+| USB, 12% | 93% | 93% | 95% |
+| USB, 15% | 73% | 75% | 85% |
+| USB, false pulses | 83% | 98% | 98% |
+
+Most of the CAN gain under jitter comes from where the bit is judged: `can_rx` samples at 75% of the bit, as networks with long
+cables need, and with `.sample 50%` it reaches 95% and 73%. Under false pulses that only brings it to 57%.
+At 15% jitter 3 of the 60 USB packets were accepted with wrong data by all three receivers, because a CRC cannot catch everything.
 
 Start-up: `uo` pads come out of reset low, and a lane pin reads 0 until the program's first
 `set pins, 1`, so `uo0` of `can_tx` is dominant for a few clocks when the lane starts (and

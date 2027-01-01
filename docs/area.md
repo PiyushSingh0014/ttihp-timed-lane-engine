@@ -6,6 +6,9 @@ gate-level test. In the worst case, hot and at low voltage, it is good to about 
 completes with zero LVS and antenna errors and no hold violations in any corner. Cells cover 51% of the core (37.4% before place and route). Four
 lanes did not route (section 4).
 
+**These results are from before the trained decoder and frame repair were added** (1 January 2027). Before place and route, those two raise the
+cells from 38.1% to 44.0% of the core (section 5). The first build with them has not been run.
+
 The numbers in sections 1 and 2 are from the build of `main` at commit `4c06112`, GitHub Actions
 [run 52264480622](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine/actions/runs/52264480622)
 (28 December 2026, LibreLane 3.1.0, `ttihp27a` action). Its gds, precheck, gl_test and viewer jobs all passed. This is
@@ -178,7 +181,16 @@ in `synth/area.json` and `synth/area_experiments.json`.
 | Glue: host port, global registers, input sync and filters, pin fabric | 47,878 | 4.0 | 3,178 | 425 | 0 |
 | PicoRV32, minimal RV32E-style configuration (not built) | 88,585 | 7.3 | 4,682 | 938 | 0 |
 
-The flow's synthesis of the final three-lane chip, with the clock gates, is 451,475 um2. Only
+With the trained decoder and frame repair (1 January 2027, Yosys 0.33 on a development machine, clock gates included):
+
+| Block | Area (um2) | % of core | Cells | Flops | Latches |
+|---|---:|---:|---:|---:|---:|
+| Trained decoder, one per lane | 17,257 | 1.4 | 768 | 51 | 256 |
+| Frame repair, lane 0 only | 16,488 | 1.4 | 1,008 | 158 | 0 |
+| Chip before (`621c20a`) | 460,815 | 38.1 | 27,381 | 3,127 | 2,112 |
+| **Chip with both** | **532,066** | **44.0** | 30,458 | 3,483 | 2,880 |
+
+The flow's synthesis of the earlier three-lane chip, with the clock gates, is 451,475 um2. Only
 704 of each lane's 768 IMEM latch bits survive synthesis: two of the 24 bits in each word are
 never read, so synthesis removes them.
 

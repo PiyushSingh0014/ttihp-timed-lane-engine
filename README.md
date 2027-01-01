@@ -8,14 +8,18 @@ NCO/DPLL timebase and a hardware coding chain (CRC, bit stuffing, NRZI, Manchest
 differential, readback), so one chip can speak UART, SPI, I2C, CAN, low-speed USB, PS/2,
 WS2812, 1-Wire, JTAG, SWD and protocols it was never designed for.
 
+**Lanes that learn the wire.** Each lane has a small trained decoder: three neurons and a table that learn on a PC to turn
+a noisy signal into bits, with an exact proof of the noise they survive. If a CRC is still wrong, lane 0 finds the few
+uncertain bits that would make it right and repairs the frame.
+
 A CAN transmitter with stuffing, CRC, arbitration and acknowledge check is 30 instructions. A USB low-speed packet
 transmitter is 10.
 
 ![Block diagram of the chip](docs/img/chip.svg)
 
-**Status (28 December 2026).** The RTL passes all simulation tests, formal proofs and gate-level tests, and the layout
-passes the Tiny Tapeout precheck. Timing is met at 60 MHz in typical conditions; the hot, low-voltage worst case allows about 55 MHz.
-Nothing has run on hardware yet.
+**Status (1 January 2027).** The RTL with the trained decoder and frame repair passes all simulation tests and formal proofs. It has
+not been laid out yet. The version before it (28 December) passed the gate-level tests and the Tiny Tapeout precheck, with
+timing met at 60 MHz in typical conditions and at about 55 MHz in the hot, low-voltage worst case. Nothing has run on hardware yet.
 
 ## Documentation
 

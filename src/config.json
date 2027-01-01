@@ -13,9 +13,10 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "//": "This design fills about 41% of the core. At 65 the cells clumped, Metal3 overflowed in hot",
-  "//": "spots and detailed routing took 3 h 50 min, so spread them over more of the core.",
-  "PL_TARGET_DENSITY_PCT": 50,
+  "//": "Before the trained decoder the cells filled 41% of the core at this step. At 65 the cells clumped, Metal3 overflowed in hot",
+  "//": "spots and detailed routing took 3 h 50 min, so 50 spread them over more of the core.",
+  "//": "With the decoder and frame repair they fill about 48%, too close to 50, so use 55.",
+  "PL_TARGET_DENSITY_PCT": 55,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds: 16.667 ns = 60 MHz, the demo board clock.",
