@@ -23,7 +23,7 @@ set div [expr {$vco / $mhz}]
 file mkdir $out
 puts "Board $board ($part), chip clock $mhz MHz (MMCM divide $div), ROM $rom"
 
-read_verilog src/tt_um_piyushsingh0014_tle.v src/tle_lane.v fpga/tle_fpga_core.v fpga/$board/$top.v
+read_verilog src/tt_um_piyushsingh0014_tle.v src/tle_lane.v src/tle_neural.v src/tle_repair.v fpga/tle_fpga_core.v fpga/$board/$top.v
 read_xdc fpga/$board/$board.xdc
 file copy -force $rom $out/selftest_rom.mem
 add_files -norecurse $out/selftest_rom.mem

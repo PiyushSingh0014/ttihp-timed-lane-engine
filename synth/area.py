@@ -31,15 +31,20 @@ CORE_AREA = CORE_W * CORE_H
 SRAM = {'RM_IHPSG13_1P_256x32': (416.64, 118.78), 'RM_IHPSG13_1P_512x32': (416.64, 191.34),
         'RM_IHPSG13_1P_1024x32': (416.64, 336.46)}
 
-TOP_SRC = [os.path.join(SRC, f) for f in ('tt_um_piyushsingh0014_tle.v', 'tle_lane.v')]
+TOP_SRC = [os.path.join(SRC, f) for f in ('tt_um_piyushsingh0014_tle.v', 'tle_lane.v', 'tle_neural.v',
+                                           'tle_repair.v')]
+
+LANE_SRC = TOP_SRC[1:]
 
 TARGETS = [
     # name, top, files, defines, chparams, blackboxes
-    ('lane (flop IMEM)', 'tle_lane', [os.path.join(SRC, 'tle_lane.v')], ['TLE_FLOP_IMEM'], {}, []),
-    ('lane (latch IMEM)', 'tle_lane', [os.path.join(SRC, 'tle_lane.v')], [], {}, []),
+    ('lane (flop IMEM)', 'tle_lane', LANE_SRC, ['TLE_FLOP_IMEM'], {}, []),
+    ('lane (latch IMEM)', 'tle_lane', LANE_SRC, [], {}, []),
     ('  IMEM 32x24, flops', 'blk_imem_flop', [os.path.join(HERE, 'blocks.v')], [], {}, []),
     ('  IMEM 32x24, latches', 'blk_imem_latch', [os.path.join(HERE, 'blocks.v')], [], {}, []),
     ('  FIFO 4x32 (one of two)', 'blk_fifo4x32', [os.path.join(HERE, 'blocks.v')], [], {}, []),
+    ('  trained decoder (one per lane)', 'tle_neural', LANE_SRC, [], {}, []),
+    ('  frame repair (lane 0 only)', 'tle_repair', LANE_SRC, [], {}, []),
     ('glue: host port, regs, sync/filter, pad fabric', 'tt_um_piyushsingh0014_tle', TOP_SRC, [], {},
      ['tle_lane']),
     ('chip Tier 1, flop IMEM', 'tt_um_piyushsingh0014_tle', TOP_SRC, ['TLE_FLOP_IMEM'], {}, []),
@@ -108,7 +113,7 @@ EXPERIMENTS = [
 def experiments():
     out = []
     for name, defs in EXPERIMENTS:
-        r = run(name, 'tle_lane', [os.path.join(SRC, 'tle_lane.v')], defs, {}, [])
+        r = run(name, 'tle_lane', LANE_SRC, defs, {}, [])
         print(f"{name:48s} {r['area']:12.0f} um2  flops {r['flops']:5d}")
         out.append(r)
     return out

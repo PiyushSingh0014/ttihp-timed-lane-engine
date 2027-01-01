@@ -28,6 +28,7 @@
 `define TLE_JC_EDGE       12
 `define TLE_JC_NTXE       13
 `define TLE_JC_NPIN       14
+`define TLE_JC_FIXED      15
 `define TLE_WS_PIN        0
 `define TLE_WS_GPIO       1
 `define TLE_WS_EVT        2
@@ -84,6 +85,7 @@
 `define TLE_CR_INIT       0
 `define TLE_CR_HOLD       1
 `define TLE_CR_RUN        2
+`define TLE_CR_FIX        3
 
 `define TLE_G_ID       6'h00
 `define TLE_G_CTRL     6'h01
@@ -123,8 +125,8 @@
 `define TLE_MASK_NCO0       32'h00ffffff
 `define TLE_MASK_NCO1       32'h00ffffff
 `define TLE_MASK_NCOSP      32'h00ffffff
-`define TLE_MASK_DPLL       32'h0000ffff
-`define TLE_MASK_CHAIN      32'h01fffffe
+`define TLE_MASK_DPLL       32'h007fffff
+`define TLE_MASK_CHAIN      32'h01ffffff
 `define TLE_MASK_CRCPOLY    32'hffffffff
 `define TLE_MASK_CRCRES     32'hffffffff
 `define TLE_MASK_MATCH0     32'hffffffff

@@ -3,7 +3,8 @@
  *
  * A PIO-like single-cycle state machine with an NCO/DPLL tick generator and a
  * coding chain (CRC/LFSR, bit stuffer/destuffer, NRZ/NRZI/Manchester/differential
- * encoder, NRZ/NRZI decoder, readback comparator).
+ * encoder, NRZ/NRZI decoder, readback comparator), a trained decoder (tle_neural.v) and, in
+ * lane 0, frame repair (tle_repair.v).
  *
  * This RTL mirrors model/tle/model.py (Lane.cycle) register for register; the
  * golden model is the specification. Keep the two in step.
@@ -13,7 +14,9 @@
 `default_nettype none
 `include "tle_isa.vh"
 
-module tle_lane (
+module tle_lane #(
+    parameter HAS_REPAIR = 1         // build the frame repair unit in this lane
+) (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        run,          // lane executes this cycle (enabled or single-stepped)
@@ -27,8 +30,9 @@ module tle_lane (
     output wire        rxf_ne,       // RX FIFO not empty
     output reg  [31:0] rdata,
     input  wire        imem_we,
+    input  wire        wmem_we,      // trained decoder weights (rows 0-7)
     input  wire [4:0]  imem_waddr,
-    input  wire [23:0] imem_wdata,
+    input  wire [31:0] imem_wdata,
 
     // fabric
     input  wire [31:0] srcv,         // source vector: pads, lane pins, event flags
@@ -89,14 +93,14 @@ module tle_lane (
   // open. A write becomes visible to the lane two cycles after imem_we.
   // Latches have no reset: IMEM contents are undefined until the host loads a program.
   // Define TLE_FLOP_IMEM for the flip-flop version.
-  reg [23:0] imem_wd_q;
+  reg [31:0] imem_wd_q;             // shared with the weights of the trained decoder
   reg [31:0] imem_row_q;
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      imem_wd_q  <= 24'd0;
+      imem_wd_q  <= 32'd0;
       imem_row_q <= 32'd0;
     end else begin
-      if (imem_we) imem_wd_q <= imem_wdata;
+      if (imem_we | wmem_we) imem_wd_q <= imem_wdata;
       imem_row_q <= imem_we ? (32'd1 << imem_waddr) : 32'd0;
     end
   end
@@ -108,20 +112,24 @@ module tle_lane (
       tle_clkgate u_cg (.clk(clk), .en(imem_row_q[gi]), .gclk(gclk));
       reg [23:0] q;
       /* verilator lint_off LATCH */
-      always @(*) if (gclk) q = imem_wd_q;
+      always @(*) if (gclk) q = imem_wd_q[23:0];
       /* verilator lint_on LATCH */
       assign imem_q[gi] = q;
     end
   endgenerate
   assign instr = imem_q[pc];
 `else
+  reg [31:0] imem_wd_q;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) imem_wd_q <= 32'd0;
+    else if (wmem_we) imem_wd_q <= imem_wdata;
   reg [23:0] imem [0:31];
   integer ii;
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       for (ii = 0; ii < 32; ii = ii + 1) imem[ii] <= 24'd0;
     end else if (imem_we) begin
-      imem[imem_waddr] <= imem_wdata;
+      imem[imem_waddr] <= imem_wdata[23:0];
     end
   end
   assign instr = imem[pc];
@@ -135,7 +143,7 @@ module tle_lane (
   reg [5:0]  isr_cnt, osr_cnt;
   reg [7:0]  tap_prev;
   reg [23:0] phase;
-  reg        tick_b, tick_s, tick_m;
+  reg        tick_b, tick_s, tick_m, sub_tick;
   reg        hs_armed, soft_en;
   reg        mismatch, stuff_err, edge_f, match_f;
   reg [31:0] crc;
@@ -266,6 +274,9 @@ module tle_lane (
   reg        match_we, match_wv;
   reg        bank_we, bank_wv;
   reg [7:0]  ev_set_i, ev_clr_i;
+  reg        fix_go_i;
+  wire       fix_found;
+  wire [31:0] fix_word;
 
   // scratch
   reg        cond;
@@ -287,7 +298,7 @@ module tle_lane (
     clr_mis = 1'b0; clr_se = 1'b0; clr_edge = 1'b0;
     crc_we = 1'b0; crc_wv = crc; crc_run_we = 1'b0; crc_run_wv = crc_run;
     match_we = 1'b0; match_wv = match_f; bank_we = 1'b0; bank_wv = bank;
-    ev_set_i = 8'd0; ev_clr_i = 8'd0;
+    ev_set_i = 8'd0; ev_clr_i = 8'd0; fix_go_i = 1'b0;
     cond = 1'b0; cnt = 6'd0; v = 32'd0; src_osr = osr; win = 16'd0; refill = 1'b0; dst = 3'd0;
 
     case (op)
@@ -308,7 +319,7 @@ module tle_lane (
           4'd12: cond = edge_f;
           4'd13: cond = ~txf_empty;
           4'd14: cond = ~tapv[f_jmp_tap];
-          default: cond = 1'b0;
+          default: cond = fix_found;
         endcase
         if (arg[8:5] == 4'd2) begin x_we = 1'b1; x_wv = x - 16'd1; end
         if (arg[8:5] == 4'd4) begin y_we = 1'b1; y_wv = y - 16'd1; end
@@ -437,6 +448,7 @@ module tle_lane (
         endcase
         if (arg[4:3] == 2'd1) v = ~v;
         else if (arg[4:3] == 2'd2) v = bitrev(v);
+        else if (arg[4:3] == 2'd3) v = fix_word;
         case (arg[7:5])
           3'd0: begin ipw_en = 1'b1; ipw_dir = 1'b0; ipw_base = f_out_base; ipw_cnt = {2'b0, f_out_count}; ipw_val = v; end
           3'd1: begin ipw_en = 1'b1; ipw_dir = 1'b1; ipw_base = f_out_base; ipw_cnt = {2'b0, f_out_count}; ipw_val = v; end
@@ -487,7 +499,7 @@ module tle_lane (
           2'd0: begin crc_we = 1'b1; crc_wv = f_crc_init_ones ? cmask : 32'd0; crc_run_we = 1'b1; crc_run_wv = 1'b1; end
           2'd1: begin crc_run_we = 1'b1; crc_run_wv = 1'b0; end
           2'd2: begin crc_run_we = 1'b1; crc_run_wv = 1'b1; end
-          default: ;
+          default: fix_go_i = 1'b1;
         endcase
       end
 
@@ -546,11 +558,15 @@ module tle_lane (
   wire rx_tick   = tick_s & f_rx_en;
   wire rx_r      = sync_v;
   wire rx_rl     = rx_r ^ f_invert;
-  wire rx_d      = f_rx_nrzi ? (f_nrzi_one_toggles ? (rx_rl != rx_prev) : (rx_rl == rx_prev)) : rx_rl;
+  wire nn_v, nn_bit;
+  wire [5:0] nn_doubt;
+  wire rx_go     = (f_nn_en ? nn_v : tick_s) & f_rx_en;   // a decoded bit arrives
+  wire rx_d      = f_nn_en ? nn_bit :
+                   f_rx_nrzi ? (f_nrzi_one_toggles ? (rx_rl != rx_prev) : (rx_rl == rx_prev)) : rx_rl;
   wire rx_isstuff = (f_stuff_n != 3'd0) & stuff_on & (rx_run == f_stuff_n);
-  wire rx_deliver = rx_tick & ~rx_isstuff;
+  wire rx_deliver = rx_go & ~rx_isstuff;
   wire set_mis   = rx_tick & f_rbk_en & (rx_r != lout[f_enc_pin]);
-  wire set_se    = rx_tick & rx_isstuff & (rx_d != (f_stuff_identical ? ~rx_last : 1'b0));
+  wire set_se    = rx_go & rx_isstuff & (rx_d != (f_stuff_identical ? ~rx_last : 1'b0));
 
   // ------------------------------------------------------------------ NCO / DPLL
   wire [23:0] inc   = bank ? f_inc1 : f_inc0;
@@ -568,6 +584,29 @@ module tle_lane (
   wire [23:0] pnew  = total[23:0];
   wire xs = carry ? ((phase < sp24) | (pnew >= sp24)) : ((phase < sp24) & (pnew >= sp24));
   wire xm = carry ? ((phase < 24'h800000) | (pnew >= 24'h800000)) : ((phase < 24'h800000) & (pnew >= 24'h800000));
+
+  // ------------------------------------------------------------------ trained decoder, repair
+  tle_neural u_nn (
+      .clk(clk), .rst_n(rst_n), .clr(restart), .run(run), .en(f_nn_en),
+      .wd_q(imem_wd_q), .we(wmem_we), .waddr(imem_waddr[2:0]),
+      .level(sync_v), .slot(phase[23:20]), .tick_b(tick_b), .sub_tick(sub_tick), .hard(hard),
+      .valid(nn_v), .bit_o(nn_bit), .doubt(nn_doubt));
+
+  generate
+    if (HAS_REPAIR) begin : g_fix
+      tle_repair u_fix (
+          .clk(clk), .rst_n(rst_n), .clr(restart), .run(run),
+          .init(c & (op == `TLE_OP_CRC) & (arg[1:0] == `TLE_CR_INIT)), .go(c & fix_go_i),
+          .bit_v(rx_deliver & crc_run & f_crc_src_rx), .stuff_v(rx_go & rx_isstuff),
+          .doubt(nn_doubt), .thr(f_fix_thr), .pair(f_fix_pair),
+          .wide(crc_w > 6'd16), .msb(crc_msb[3:0]), .poly(cpoly[15:0]), .mask(cmask[15:0]),
+          .syndrome((crc[15:0] ^ f_crc_res[15:0]) & cmask[15:0]),
+          .found(fix_found), .word(fix_word));
+    end else begin : g_nofix
+      assign fix_found = 1'b0;
+      assign fix_word  = 32'hFFFFFFFF;
+    end
+  endgenerate
 
   // ------------------------------------------------------------------ pins
   reg [7:0] lout_n, loe_n;
@@ -610,7 +649,7 @@ module tle_lane (
 `define TLE_LANE_DYN_RESET \
       pc <= 0; delay <= 0; armed <= 0; x <= 0; y <= 0; isr <= 0; isr_cnt <= 0; \
       osr <= 0; osr_cnt <= 6'd32; lout <= 0; loe <= 0; tap_prev <= 0; phase <= 0; \
-      tick_b <= 0; tick_s <= 0; tick_m <= 0; hs_armed <= 0; soft_en <= 0; \
+      tick_b <= 0; tick_s <= 0; tick_m <= 0; sub_tick <= 0; hs_armed <= 0; soft_en <= 0; \
       mismatch <= 0; stuff_err <= 0; edge_f <= 0; match_f <= 0; crc <= 0; crc_run <= 0; \
       bank <= 0; tstamp <= 0; stuff_on <= 1'b1; tx_run <= 0; tx_last <= 0; tx_level <= 0; \
       man_pending <= 0; rx_bit <= 0; rx_v <= 0; rx_run <= 0; rx_last <= 0; rx_prev <= 0; \
@@ -690,8 +729,8 @@ module tle_lane (
         end
 
         // ---- RX chain state ----
-        if (rx_tick) begin
-          rx_prev <= rx_rl;
+        if (rx_tick) rx_prev <= rx_rl;
+        if (rx_go) begin
           if (rx_isstuff) begin
             rx_run <= f_stuff_identical ? 3'd1 : 3'd0;
             rx_last <= rx_d;
@@ -725,9 +764,11 @@ module tle_lane (
         if (hard) begin
           phase <= {f_hs_preset, 16'd0};
           tick_b <= 1'b0; tick_s <= 1'b0; tick_m <= 1'b0;
+          sub_tick <= 1'b1;
         end else begin
           phase <= pnew;
           tick_b <= carry; tick_s <= xs; tick_m <= xm;
+          sub_tick <= (pnew[23:18] != phase[23:18]);
         end
 
         lout <= lout_n;
@@ -761,7 +802,7 @@ module tle_lane (
 `endif
       `TLE_L_RXF:      rdata = (rxf_cnt != 3'd0) ? rxf_head : 32'd0;
       `TLE_L_FSTAT:    rdata = {25'd0, rxf_cnt, 1'b0, txf_cnt};
-      `TLE_L_PCFLAGS:  rdata = {14'd0, hs_armed, soft_en, crc_run, bank, armed, crc_ok,
+      `TLE_L_PCFLAGS:  rdata = {13'd0, fix_found, hs_armed, soft_en, crc_run, bank, armed, crc_ok,
                                 match_f, edge_f, stuff_err, mismatch, 3'd0, pc};
       `TLE_L_XY:       rdata = {y, x};
       `TLE_L_ISR:      rdata = isr;

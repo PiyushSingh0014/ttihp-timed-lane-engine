@@ -31,7 +31,8 @@ def test_zedboard_top_runs_selftest():
     with open(rom, 'w') as fh:
         fh.write(gen_selftest.render(gen_selftest.rom_entries(2400)))
     vvp = os.path.join(d, 'tb.vvp')
-    src = [os.path.join(ROOT, 'src', f) for f in ('tt_um_piyushsingh0014_tle.v', 'tle_lane.v')]
+    src = [os.path.join(ROOT, 'src', f) for f in ('tt_um_piyushsingh0014_tle.v', 'tle_lane.v', 'tle_neural.v',
+                                               'tle_repair.v')]
     subprocess.run(['iverilog', '-g2012', '-DTLE_FLOP_IMEM', '-o', vvp, '-I',
                     os.path.join(ROOT, 'src'), f'-Ptb_fpga.ROM_FILE="{rom}"',
                     os.path.join(FPGA, 'sim', 'tb_fpga.v'),

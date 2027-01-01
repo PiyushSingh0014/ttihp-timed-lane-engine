@@ -55,6 +55,8 @@ class LaneProg:
         self.side_opt = False
         self.notes = []
         self.pads = {}
+        self.weights = {}       # neuron -> 16 weights
+        self.table = None       # 64-bit decision table
 
     def set(self, name, value):
         self.fields[name] = value
@@ -209,10 +211,31 @@ class Assembler:
             self._chain_opts(ln, args[1:])
         elif d == '.decoder':
             ln.set('rx_en', 1)
-            if args[0] not in ('nrz', 'nrzi'):
-                raise AsmError('decoder is nrz or nrzi (Manchester RX = nrz sampled at 3/4 bit)')
+            if args[0] not in ('nrz', 'nrzi', 'neural'):
+                raise AsmError('decoder is nrz, nrzi or neural (Manchester RX = nrz sampled at 3/4 bit)')
             ln.set('rx_nrzi', int(args[0] == 'nrzi'))
+            ln.set('nn_en', int(args[0] == 'neural'))
             self._chain_opts(ln, args[1:])
+        elif d == '.neuron':
+            # .neuron N w0 .. w15: one weight for each 1/16 of a bit (written by tle.train)
+            k = _int(args[0], self.defs)
+            w = [_int(a, self.defs) for a in args[1:]]
+            if not 0 <= k < isa.N_NEURONS or len(w) != 16 or any(not -7 <= v <= 7 for v in w):
+                raise AsmError(f'.neuron takes an index 0..{isa.N_NEURONS - 1} and 16 weights of -7..7')
+            ln.weights[k] = w
+        elif d == '.table':
+            ln.table = _int(args[0], self.defs)
+            if not 0 <= ln.table < (1 << 64):
+                raise AsmError('.table takes one 64-bit number')
+        elif d == '.repair':
+            # .repair <doubt threshold> [pair]
+            if ln.index != isa.FIX_LANE:
+                raise AsmError(f'only lane {isa.FIX_LANE} can repair frames')
+            t = _int(args[0], self.defs)
+            if not 1 <= t <= 63:
+                raise AsmError('the doubt threshold is 1..63')
+            ln.set('fix_thr', t)
+            ln.set('fix_pair', int('pair' in args[1:]))
         elif d == '.stuff':
             n = _int(args[0], self.defs)
             if not 1 <= n <= 7:
@@ -359,7 +382,10 @@ class Assembler:
                 mop, src = 2, src[2:]
             elif src.startswith('!') or src.startswith('~'):
                 mop, src = 1, src[1:]
-            op, a = OP['MOV'], (dst << 5) | (mop << 3) | isa.MOV_SRC[src.strip()]
+            if src.strip() == 'fix':
+                op, a = OP['MOV'], (dst << 5) | (isa.MOV_OP_FIX << 3)
+            else:
+                op, a = OP['MOV'], (dst << 5) | (mop << 3) | isa.MOV_SRC[src.strip()]
         elif mn == 'set':
             dst = isa.SET_DST[args[0]]
             imm = _int(args[1], self.defs)
@@ -407,6 +433,15 @@ class Assembler:
                 writes.append((isa.lane_addr(ln.index, off), regs.get(off, 0)))
             for i, w in enumerate(words):
                 writes.append((isa.imem_addr(ln.index, i), w))
+            if ln.fields.get('nn_en'):
+                if ln.table is None or not ln.weights:
+                    raise AsmError(f'lane {ln.index}: .decoder neural needs .neuron and .table lines')
+                neurons = [ln.weights.get(k, [0] * 16) for k in range(isa.N_NEURONS)]
+                wm = isa.pack_weights(neurons, [(ln.table >> i) & 1 for i in range(64)])
+                for i, w in enumerate(wm):
+                    writes.append((isa.wmem_addr(ln.index, i), w))
+            elif ln.weights or ln.table is not None:
+                raise AsmError(f'lane {ln.index}: .neuron and .table need .decoder neural')
             image['lanes'][ln.index] = dict(name=ln.name, words=words, fields=ln.fields,
                                             labels=ln.labels, notes=ln.notes)
             image['start_mask'] |= 1 << ln.index

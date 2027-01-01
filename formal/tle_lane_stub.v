@@ -1,7 +1,7 @@
 // Stand-in for tle_lane in formal/top.sby: every output is a free variable on every cycle,
 // so the top-level properties are proved for every possible lane behaviour.
 `default_nettype none
-module tle_lane (
+module tle_lane #(parameter HAS_REPAIR = 1) (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        run,
@@ -13,8 +13,9 @@ module tle_lane (
     output wire        rxf_ne,
     output wire [31:0] rdata,
     input  wire        imem_we,
+    input  wire        wmem_we,
     input  wire [4:0]  imem_waddr,
-    input  wire [23:0] imem_wdata,
+    input  wire [31:0] imem_wdata,
     input  wire [31:0] srcv,
     input  wire [7:0]  evt,
     input  wire [23:0] timebase,

@@ -43,12 +43,14 @@ class Lane:
              'lout', 'loe', 'tap_prev', 'phase', 'tick_b', 'tick_s', 'tick_m', 'hs_armed',
              'soft_en', 'mismatch', 'stuff_err', 'edge', 'match', 'crc', 'crc_run', 'bank',
              'tstamp', 'stuff_on', 'tx_run', 'tx_last', 'tx_level', 'man_pending',
-             'rx_bit', 'rx_v', 'rx_run', 'rx_last', 'rx_prev')
+             'rx_bit', 'rx_v', 'rx_run', 'rx_last', 'rx_prev', 'sub_tick',
+             'acc0', 'acc1', 'acc2', 'nn_h', 'nn_hp', 'nn_v', 'doubt')
 
     def __init__(self, idx):
         self.idx = idx
         self.cfg = {r: 0 for r in isa.CONFIG_REGS}
         self.imem = [0] * isa.IMEM_DEPTH
+        self.set_wmem([0] * isa.WMEM_WORDS)
         self.restart()
 
     def restart(self):
@@ -58,6 +60,18 @@ class Lane:
         self.stuff_on = 1
         self.txf = []
         self.rxf = []
+        self.fix = Repair(self.idx == isa.FIX_LANE)
+
+    def set_wmem(self, words):
+        self.wmem = list(words)
+        self._decode_wmem()
+
+    def _decode_wmem(self):
+        w = self.wmem
+        sx = lambda v: v - 16 if v & 8 else v
+        self.weights = [[sx((w[2 * n + (s >> 3)] >> (4 * (s & 7))) & 0xF) for s in range(16)]
+                        for n in range(isa.N_NEURONS)]
+        self.table = w[6] | (w[7] << 32)
 
     def f(self, name):
         return isa.get_field(self.cfg, name)
@@ -153,6 +167,7 @@ class Lane:
                     c = {0: True, 1: x == 0, 2: x != 0, 3: y == 0, 4: y != 0, 5: x != y,
                          6: bool((tapv >> f('jmp_tap')) & 1),
                          7: cur['osr_cnt'] < pull_thr, 8: bool(cur['match']),
+                         15: bool(self.fix.found),
                          9: bool(cur['mismatch']), 10: self.crc_ok(cur),
                          11: bool(cur['stuff_err']), 12: bool(cur['edge']),
                          13: len(self.txf) > 0,
@@ -270,7 +285,9 @@ class Lane:
                     v = {0: tapv, 1: cur['x'], 2: cur['y'], 3: 0, 4: cur['tstamp'],
                          5: (cur['crc'] ^ (cmask if f('crc_xor_ones') else 0)) & cmask,
                          6: cur['isr'], 7: cur['osr']}[src]
-                    if mop == 1:
+                    if mop == isa.MOV_OP_FIX:
+                        v = self.fix.word()
+                    elif mop == 1:
                         v = ~v & M32
                     elif mop == 2:
                         v = bitrev32(v)
@@ -434,6 +451,10 @@ class Lane:
         # ---------------- RX chain ----------------
         set_mismatch = set_stuff_err = False
         rx_v_next = 0 if in_dec else cur['rx_v']
+        fix_bit = fix_stuff = False
+        nn_en = f('nn_en')
+        rx_go = cur['nn_v'] if nn_en else cur['tick_s']
+        d = 0
         if cur['tick_s'] and f('rx_en'):
             r = sync_v
             if f('rbk_en') and r != ((cur['lout'] >> enc_pin) & 1):
@@ -445,14 +466,19 @@ class Lane:
             else:
                 d = rl
             n['rx_prev'] = rl
+        if nn_en:
+            d = (self.table >> (cur['nn_h'] | (cur['nn_hp'] << isa.N_NEURONS))) & 1
+        if rx_go and f('rx_en'):
             if stuff_n and cur['stuff_on'] and cur['rx_run'] == stuff_n:
                 expected = (1 - cur['rx_last']) if ident else 0
                 if d != expected:
                     set_stuff_err = True
                 n['rx_run'] = 1 if ident else 0
                 n['rx_last'] = d
+                fix_stuff = True
             else:
                 if cur['crc_run'] and f('crc_src_rx'):
+                    fix_bit = True
                     n['crc'] = crc_step(cur['crc'], d)
                 if ident:
                     n['rx_run'] = min(7, cur['rx_run'] + 1) if d == cur['rx_last'] else 1
@@ -482,6 +508,12 @@ class Lane:
                 n['tx_last'] = n['rx_last'] = 0
                 n['man_pending'] = 0
 
+        # ---------------- frame repair (built in lane FIX_LANE only) ----------------
+        crcops = [val for kind, val in instr_fx if kind == 'crcop']
+        self.fix.cycle(init=0 in crcops, go=3 in crcops, bit=fix_bit, stuff=fix_stuff,
+                       doubt=cur['doubt'], thr=f('fix_thr'), pair=f('fix_pair'), width=width,
+                       poly=f('crc_poly') & cmask, syndrome=(cur['crc'] ^ f('crc_res')) & cmask)
+
         # ---------------- flags ----------------
         for fl in ('mismatch', 'stuff_err', 'edge'):
             if fl in flag_clr:
@@ -502,6 +534,7 @@ class Lane:
         if hard_sync:
             n['phase'] = f('hs_preset') << 16
             n['tick_b'] = n['tick_s'] = n['tick_m'] = 0
+            n['sub_tick'] = 1
         else:
             old = cur['phase']
             adj = 0
@@ -522,6 +555,31 @@ class Lane:
             n['tick_b'] = int(bool(carry))
             n['tick_s'] = int(crossed(sp))
             n['tick_m'] = int(crossed(0x800000))
+            n['sub_tick'] = int((new >> 18) != (old >> 18))
+
+        # ---------------- trained decoder ----------------
+        # Once in each 1/64 of a bit (or on every clock, if a bit has fewer than 64) each
+        # neuron adds its weight for this 1/16 of the bit, with a minus sign if the line is
+        # low. At the end of the bit the signs of the sums address the table.
+        if not nn_en:
+            for k in ('acc0', 'acc1', 'acc2', 'nn_h', 'nn_hp', 'nn_v', 'doubt'):
+                n[k] = 0
+        else:
+            slot = cur['phase'] >> 20
+            n['nn_v'] = int(bool(cur['tick_b']) and not hard_sync)
+            if cur['tick_b']:
+                n['nn_hp'] = cur['nn_h']
+                n['nn_h'] = sum(int(cur[f'acc{i}'] >= 0) << i for i in range(isa.N_NEURONS))
+                n['doubt'] = abs(cur['acc0']) >> 3
+            for i in range(isa.N_NEURONS):
+                w = self.weights[i][slot]
+                step = w if sync_v else -w
+                if hard_sync:
+                    n[f'acc{i}'] = 0
+                elif cur['tick_b']:
+                    n[f'acc{i}'] = step
+                elif cur['sub_tick']:
+                    n[f'acc{i}'] = max(-isa.ACC_MAX, min(isa.ACC_MAX, cur[f'acc{i}'] + step))
 
         # ---------------- pins ----------------
         lout, loe = cur['lout'], cur['loe']
@@ -561,6 +619,78 @@ class Lane:
         return ((isr << cnt) | v) & M32
 
 
+class Repair:
+    """Frame repair from the CRC and the least certain bits.
+
+    While the lane's CRC runs over received bits, the FIX_K bits with the smallest neuron-0 sum
+    (the `doubt`, below fix_thr) are kept with their position and their syndrome: what the CRC
+    would differ by if that bit were wrong. `crc fix` then tries every subset of them, one per
+    clock in Gray-code order, until the syndromes cancel the CRC error. `jmp fixed` is then true
+    if the CRC was right or a repair was found.
+    """
+    def __init__(self, built):
+        self.built = built
+        self.pos = [0] * isa.FIX_K
+        self.clear()
+
+    def clear(self):
+        k = isa.FIX_K
+        self.e, self.d = [0] * k, [63] * k          # syndromes, doubts (63 = free entry)
+        self.pend, self.two = [0] * k, [0] * k      # error also hits the next bit / it did
+        self.n = 0                                  # bits since `crc init`, stops at 127
+        self.x = self.gc = self.sel = self.busy = self.found = 0
+        self.run = 0                                # from `crc init` until `crc fix`
+
+    def cycle(self, init, go, bit, stuff, doubt, thr, pair, width, poly, syndrome):
+        if not self.built or width > 16:
+            return
+        if init:
+            self.clear()
+            self.run = 1
+            return
+        if self.busy:
+            gc = self.gc + 1
+            t = (gc & -gc).bit_length() - 1
+            self.x ^= self.e[t]
+            self.sel ^= 1 << t
+            self.gc = gc
+            if self.x & mask(width) == 0:
+                self.found, self.busy = 1, 0
+            elif gc == (1 << isa.FIX_K) - 1:
+                self.busy = 0
+        elif go:
+            self.x, self.gc, self.sel, self.run = syndrome, 0, 0, 0
+            self.found = int(syndrome == 0)          # nothing to repair
+            self.busy = 1 - self.found
+        elif bit and self.run:
+            worst = 0
+            for i in range(1, isa.FIX_K):
+                if self.d[i] > self.d[worst]:
+                    worst = i
+            take = doubt < thr and doubt < self.d[worst] and self.n <= isa.FIX_MAX_POS
+            for i in range(isa.FIX_K):
+                if take and i == worst:
+                    self.e[i], self.d[i], self.pos[i] = poly, doubt, self.n
+                    self.pend[i], self.two[i] = pair, 0
+                else:
+                    fb = ((self.e[i] >> (width - 1)) & 1) ^ self.pend[i]
+                    self.e[i] = ((self.e[i] << 1) & 0xFFFF) ^ (poly if fb else 0)
+                    self.two[i] |= self.pend[i]
+                    self.pend[i] = 0
+            self.n = min(127, self.n + 1)
+        elif stuff:
+            self.pend = [0] * isa.FIX_K
+
+    def word(self):
+        """One byte per candidate: [6:0] position of a wrong bit, [7] the next bit is wrong
+        too; 0xFF = nothing to change."""
+        v = 0
+        for i in range(isa.FIX_K):
+            b = (self.two[i] << 7) | self.pos[i] if self.found and (self.sel >> i) & 1 else 0xFF
+            v |= b << (8 * i)
+        return v
+
+
 class HostPort:
     """SPI mode-0 slave: CMD(0x02 write / 0x03 read), ADDR[15:0], data words MSB first."""
     CMD, ADDR, WDATA, RDUMMY, RDATA, IGNORE = range(6)
@@ -589,6 +719,7 @@ class Engine:
         for ln in self.lanes:
             ln.cfg = {r: 0 for r in isa.CONFIG_REGS}
             ln.imem = [0] * isa.IMEM_DEPTH
+            ln.set_wmem([0] * isa.WMEM_WORDS)
             ln.restart()
         self.hp = HostPort()
         self.lane_en = 0
@@ -659,7 +790,7 @@ class Engine:
                 return (ln.pc | (ln.mismatch << 8) | (ln.stuff_err << 9) | (ln.edge << 10)
                         | (ln.match << 11) | (int(ln.crc_ok(ln.snapshot())) << 12)
                         | (ln.armed << 13) | (ln.bank << 14) | (ln.crc_run << 15)
-                        | (ln.soft_en << 16) | (ln.hs_armed << 17))
+                        | (ln.soft_en << 16) | (ln.hs_armed << 17) | (ln.fix.found << 18))
             if off == isa.L_XY:
                 return ln.x | (ln.y << 16)
             if off == isa.L_ISR:
@@ -706,6 +837,11 @@ class Engine:
         elif self._lane_index(addr, isa.IMEM_BASE, isa.IMEM_STRIDE) is not None:
             ln = self.lanes[(addr - isa.IMEM_BASE) // isa.IMEM_STRIDE]
             ln.imem[(addr - isa.IMEM_BASE) % isa.IMEM_STRIDE] = data & M24
+        elif self._lane_index(addr, isa.WMEM_BASE, isa.WMEM_STRIDE) is not None:
+            ln = self.lanes[(addr - isa.WMEM_BASE) // isa.WMEM_STRIDE]
+            if (addr - isa.WMEM_BASE) % isa.WMEM_STRIDE < isa.WMEM_WORDS:
+                ln.wmem[(addr - isa.WMEM_BASE) % isa.WMEM_STRIDE] = data
+                ln._decode_wmem()
 
     # Direct (zero-time) register access for fast program simulation.
     def write_reg(self, addr, data):

@@ -115,10 +115,10 @@
       mr_on <= 1'b1; mr_run <= 4'd0; mr_last <= 1'b0;
     end else if (run) begin
       if (tx_emit) begin mt_run <= mt_next; mt_last <= tx_b; end
-      if (rx_tick) begin mr_run <= mr_next; mr_last <= rx_d; end
+      if (rx_go) begin mr_run <= mr_next; mr_last <= rx_d; end
       // a wrong stuff bit is a line error (flagged in stuff_err): the frame is lost, so the
       // RX monitor stops there
-      if (rx_tick && rx_isstuff && mr_cont) mr_on <= 1'b0;
+      if (rx_go && rx_isstuff && mr_cont) mr_on <= 1'b0;
       if (c && chain_rst_i) begin
         mt_on <= 1'b1; mt_run <= 4'd0; mt_last <= 1'b0;
         mr_on <= 1'b1; mr_run <= 4'd0; mr_last <= 1'b0;
@@ -142,7 +142,7 @@
     if (mt_on && stuff_on && tick_b && stuff_needed) assert (!mt_cont);
     // RX: the destuffer drops exactly the bit after a run of N, and flags it when that bit
     // does not break the run
-    if (run && mr_on && stuff_on && rx_tick) begin
+    if (run && mr_on && stuff_on && rx_go) begin
       assert (rx_isstuff == (mr_run == {1'b0, fv_n}));
       if (rx_isstuff) assert (set_se == mr_cont);
     end
@@ -157,8 +157,8 @@
 `ifdef FV_COVER
   always @(*) if (fv_live && fv_n != 3'd0) begin
     cover (run && mt_on && stuff_on && tick_b && stuff_needed);         // a stuff bit is sent
-    cover (run && mr_on && stuff_on && rx_tick && rx_isstuff && !set_se);  // one is dropped
-    cover (run && mr_on && stuff_on && rx_tick && set_se);              // a bad one is flagged
+    cover (run && mr_on && stuff_on && rx_go && rx_isstuff && !set_se);  // one is dropped
+    cover (run && mr_on && stuff_on && rx_go && set_se);              // a bad one is flagged
   end
 `endif
 `endif
