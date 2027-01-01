@@ -25,6 +25,7 @@ formally. The final layout is then checked by the Tiny Tapeout flow.
 | Lockstep | RTL against model, every pad, every clock: 28 directed scenarios and 48 random seeds | pass | `model/tests/test_lockstep.py` |
 | Golden waveforms | 28 scenarios reproduce their stored pad waveforms exactly | 28 of 28 | `model/tests/test_golden.py` |
 | Formal proofs | FIFOs, bit stuffing, CRC and pad safety for all inputs; one reachability task | 5 of 5 | `formal/` |
+| Speed rewrite of the lane | The rewritten shifters and enables against the lane before them, every output and register input | proved equal | [`formal/same_lane.sh`](../formal/same_lane.sh) |
 | Planted bugs | 9 deliberate RTL bugs that the proofs must notice | 9 of 9 caught | `formal/run_formal.py` |
 | Functional coverage | 198 behaviours, measured on the lockstep stimulus | 198 (100%) | [`coverage.md`](coverage.md) |
 | Pin-level, RTL | Host port, UART and the repair of a damaged CAN frame through the chip's pins, cocotb | 4 of 4 | `test/` |

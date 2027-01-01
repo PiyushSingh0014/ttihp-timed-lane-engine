@@ -182,7 +182,7 @@ module tle_lane #(
   wire [5:0]  pull_thr = (f_pull_thresh == 5'd0) ? 6'd32 : {1'b0, f_pull_thresh};
   wire [5:0]  push_thr = (f_push_thresh == 5'd0) ? 6'd32 : {1'b0, f_push_thresh};
   wire [5:0]  crc_w    = (f_crc_width == 5'd0) ? 6'd32 : {1'b0, f_crc_width};
-  wire [31:0] cmask    = (f_crc_width == 5'd0) ? 32'hFFFFFFFF : ((32'd1 << f_crc_width) - 32'd1);
+  wire [31:0] cmask    = (f_crc_width == 5'd0) ? 32'hFFFFFFFF : lowmask({1'b0, f_crc_width});
   wire [31:0] cpoly    = f_crc_poly & cmask;
   wire        crc_ok   = ((crc ^ f_crc_res) & cmask) == 32'd0;
   wire [31:0] crc_final = (crc ^ (f_crc_xor_ones ? cmask : 32'd0)) & cmask;
@@ -207,10 +207,35 @@ module tle_lane #(
     end
   endfunction
 
+  // ones in the lowest n bits (n = 0 to 32)
   function [31:0] lowmask;
     input [5:0] n;
+    reg [1:0]  m1;
+    reg [3:0]  m2;
+    reg [7:0]  m3;
+    reg [15:0] m4;
     begin
-      lowmask = (n[5]) ? 32'hFFFFFFFF : ((32'd1 << n[4:0]) - 32'd1);
+      m1 = {1'b0, n[0]};
+      m2 = n[1] ? {m1, 2'b11}       : {2'b0, m1};
+      m3 = n[2] ? {m2, 4'hF}        : {4'd0, m2};
+      m4 = n[3] ? {m3, 8'hFF}       : {8'd0, m3};
+      lowmask = (n[4] ? {m4, 16'hFFFF} : {16'd0, m4}) | {32{n[5]}};
+    end
+  endfunction
+
+  // rotate left. Written as five rows of multiplexers, so that synthesis cannot merge it with
+  // other shifters: a merged one waits for the decision which instruction may use it.
+  function [31:0] rotl;
+    input [31:0] a;
+    input [4:0]  n;
+    reg [31:0] b;
+    begin
+      b = a;
+      b = n[4] ? {b[15:0], b[31:16]} : b;
+      b = n[3] ? {b[23:0], b[31:24]} : b;
+      b = n[2] ? {b[27:0], b[31:28]} : b;
+      b = n[1] ? {b[29:0], b[31:30]} : b;
+      rotl = n[0] ? {b[30:0], b[31]} : b;
     end
   endfunction
 
@@ -281,10 +306,42 @@ module tle_lane #(
   // scratch
   reg        cond;
   reg [5:0]  cnt;
-  reg [31:0] v, src_osr;
+  reg [31:0] v;
   reg [15:0] win;
   reg        refill;
   reg [2:0]  dst;
+
+  // One 32-bit rotator does all `in` and `out` shifts. A shift by n is a rotation by n with n bits
+  // replaced (`in`) or cleared (`out`); to the right it is a rotation to the left by 32 - n.
+  wire        sh_in    = (op == `TLE_OP_IN);
+  wire        sh_right = sh_in ? f_in_right : f_out_right;
+  wire        sh_one   = sh_in ? (arg[7:5] == `TLE_IN_DEC) : (arg[7:5] == `TLE_OUT_ENC);
+  wire [5:0]  sh_cnt   = sh_one ? 6'd1 : {arg[4:0] == 5'd0, arg[4:0]};
+  wire [4:0]  sh_rot   = sh_right ? -sh_cnt[4:0] : sh_cnt[4:0];
+  wire [31:0] sh_mask  = lowmask(sh_cnt);
+  wire        osr_refill = f_autopull & (osr_cnt >= pull_thr);
+  wire [31:0] sh_osr   = osr_refill ? txf_head : osr;
+  reg  [31:0] in_v;
+  always @(*)
+    case (arg[7:5])
+      3'd0: in_v = {24'd0, tapv};
+      3'd1: in_v = {16'd0, x};
+      3'd2: in_v = {16'd0, y};
+      3'd3: in_v = 32'd0;
+      3'd4: in_v = {31'd0, rx_bit};
+      3'd5: in_v = {8'd0, tstamp};
+      3'd6: in_v = isr;
+      default: in_v = osr;
+    endcase
+  // `in`: isr_cnt + n >= threshold and isr_cnt + n > 32, with the register part worked out first
+  wire [6:0]  isr_need = (push_thr > isr_cnt) ? {1'b0, push_thr} - {1'b0, isr_cnt} : 7'd0;
+  wire        isr_fills = ({1'b0, sh_cnt} >= isr_need);
+  wire        isr_over  = isr_cnt[5] | (sh_cnt > 6'd32 - isr_cnt);
+  wire [31:0] sh_src   = sh_in ? (f_in_right ? ((isr & ~sh_mask) | (in_v & sh_mask)) : isr) : sh_osr;
+  wire [31:0] sh_res   = rotl(sh_src, sh_rot);
+  wire [31:0] in_isr   = f_in_right ? sh_res : ((sh_res & ~sh_mask) | (in_v & sh_mask));
+  wire [31:0] out_v    = (f_out_right ? sh_osr : sh_res) & sh_mask;
+  wire [31:0] out_osr  = sh_res & ~(f_out_right ? bitrev(sh_mask) : sh_mask);
 
   always @(*) begin
     done = 1'b1; jump_en = 1'b0; jump_to = 5'd0;
@@ -299,7 +356,7 @@ module tle_lane #(
     crc_we = 1'b0; crc_wv = crc; crc_run_we = 1'b0; crc_run_wv = crc_run;
     match_we = 1'b0; match_wv = match_f; bank_we = 1'b0; bank_wv = bank;
     ev_set_i = 8'd0; ev_clr_i = 8'd0; fix_go_i = 1'b0;
-    cond = 1'b0; cnt = 6'd0; v = 32'd0; src_osr = osr; win = 16'd0; refill = 1'b0; dst = 3'd0;
+    cond = 1'b0; cnt = 6'd0; v = 32'd0; win = 16'd0; refill = 1'b0; dst = 3'd0;
 
     case (op)
       `TLE_OP_JMP: begin
@@ -339,31 +396,16 @@ module tle_lane #(
       end
 
       `TLE_OP_IN: begin
-        cnt = (arg[4:0] == 5'd0) ? 6'd32 : {1'b0, arg[4:0]};
-        if (arg[7:5] == `TLE_IN_DEC) cnt = 6'd1;
-`ifdef TLE_EXP_SHIFT1
-        cnt = 6'd1;
-`endif
-        case (arg[7:5])
-          3'd0: v = {24'd0, tapv};
-          3'd1: v = {16'd0, x};
-          3'd2: v = {16'd0, y};
-          3'd3: v = 32'd0;
-          3'd4: v = {31'd0, rx_bit};
-          3'd5: v = {8'd0, tstamp};
-          3'd6: v = isr;
-          default: v = osr;
-        endcase
+        cnt = sh_cnt;
         if (arg[7:5] == `TLE_IN_DEC && !rx_v) begin
           done = 1'b0;
-        end else if (f_autopush && ({1'b0, isr_cnt} + {1'b0, cnt} >= {1'b0, push_thr}) && rxf_full) begin
+        end else if (f_autopush && isr_fills && rxf_full) begin
           done = 1'b0;
         end else begin
-          v = v & lowmask(cnt);
-          isr_wv = f_in_right ? ((isr >> cnt) | (v << (6'd32 - cnt))) : ((isr << cnt) | v);
-          isr_cnt_wv = ({1'b0, isr_cnt} + {1'b0, cnt} > 7'd32) ? 6'd32 : isr_cnt + cnt;
+          isr_wv = in_isr;
+          isr_cnt_wv = isr_over ? 6'd32 : isr_cnt + cnt;
           isr_we = 1'b1;
-          if (f_autopush && isr_cnt_wv >= push_thr) begin
+          if (f_autopush && isr_fills) begin
             rxf_push_i = 1'b1; rxf_push_v = isr_wv;
             isr_wv = 32'd0; isr_cnt_wv = 6'd0;
           end
@@ -373,26 +415,16 @@ module tle_lane #(
 
       `TLE_OP_OUT: begin
         dst = arg[7:5];
-        cnt = (arg[4:0] == 5'd0) ? 6'd32 : {1'b0, arg[4:0]};
-        if (dst == `TLE_OUT_ENC) cnt = 6'd1;
-`ifdef TLE_EXP_SHIFT1
-        cnt = 6'd1;
-`endif
-        refill = f_autopull && (osr_cnt >= pull_thr);
+        cnt = sh_cnt;
+        refill = osr_refill;
         if (refill && txf_empty) begin
           done = 1'b0;
         end else if (dst == `TLE_OUT_ENC && !chain_ready) begin
           done = 1'b0;
         end else begin
-          src_osr = refill ? txf_head : osr;
           txf_pop_i = refill;
-          if (f_out_right) begin
-            v = src_osr & lowmask(cnt);
-            osr_wv = src_osr >> cnt;
-          end else begin
-            v = (src_osr >> (6'd32 - cnt)) & lowmask(cnt);
-            osr_wv = src_osr << cnt;
-          end
+          v = out_v;
+          osr_wv = out_osr;
           osr_cnt_wv = ({1'b0, (refill ? 6'd0 : osr_cnt)} + {1'b0, cnt} > 7'd32) ? 6'd32
                        : (refill ? 6'd0 : osr_cnt) + cnt;
           osr_we = 1'b1;
@@ -403,7 +435,7 @@ module tle_lane #(
                         ipw_cnt = (cnt < {2'b0, f_out_count}) ? cnt : {2'b0, f_out_count}; ipw_val = v; end
             3'd2: begin x_we = 1'b1; x_wv = v[15:0]; end
             3'd3: begin y_we = 1'b1; y_wv = v[15:0]; end
-            3'd5: begin out_enc_i = 1'b1; enc_bit = v[0]; end
+            3'd5: begin out_enc_i = 1'b1; enc_bit = f_out_right ? sh_osr[0] : sh_osr[31]; end
             3'd6: begin jump_en = 1'b1; jump_to = v[4:0]; end
             3'd7: begin isr_we = 1'b1; isr_wv = v; isr_cnt_wv = cnt; end
             default: ;
@@ -523,6 +555,7 @@ module tle_lane #(
 
   wire commit = run & issue & done;   // instruction completes this cycle
   wire c      = commit;
+  wire ci     = run & issue;          // enough for instructions that never wait: `done` comes late
 
   // ------------------------------------------------------------------ TX chain
   reg        enc_w;         // encoder drives the line this cycle
@@ -571,7 +604,7 @@ module tle_lane #(
   // ------------------------------------------------------------------ NCO / DPLL
   wire [23:0] inc   = bank ? f_inc1 : f_inc0;
   wire [23:0] sp24  = {(bank ? f_sp1 : f_sp0), 16'd0};
-  wire        hard  = (c & hard_i) | (qual & hs_armed);
+  wire        hard  = (ci & hard_i) | (qual & hs_armed);
   wire signed [8:0] e9   = {phase[23], phase[23:16]};
   wire        [8:0] abs_e = e9[8] ? -e9 : e9;
   wire signed [9:0] sjw10 = {2'b00, f_sjw};
@@ -596,7 +629,7 @@ module tle_lane #(
     if (HAS_REPAIR) begin : g_fix
       tle_repair u_fix (
           .clk(clk), .rst_n(rst_n), .clr(restart), .run(run),
-          .init(c & (op == `TLE_OP_CRC) & (arg[1:0] == `TLE_CR_INIT)), .go(c & fix_go_i),
+          .init(ci & (op == `TLE_OP_CRC) & (arg[1:0] == `TLE_CR_INIT)), .go(ci & fix_go_i),
           .bit_v(rx_deliver & crc_run & f_crc_src_rx), .stuff_v(rx_go & rx_isstuff),
           .doubt(nn_doubt), .thr(f_fix_thr), .pair(f_fix_pair),
           .wide(crc_w > 6'd16), .msb(crc_msb[3:0]), .poly(cpoly[15:0]), .mask(cmask[15:0]),
@@ -698,15 +731,15 @@ module tle_lane #(
         if (c && y_we) y <= y_wv;
         if (c && isr_we) begin isr <= isr_wv; isr_cnt <= isr_cnt_wv; end
         if (c && osr_we) begin osr <= osr_wv; osr_cnt <= osr_cnt_wv; end
-        if (c && match_we) match_f <= match_wv;
-        if (c && bank_we) bank <= bank_wv;
-        if (c && soft_on_i) soft_en <= 1'b1;
-        if (c && soft_off_i) soft_en <= 1'b0;
+        if (ci && match_we) match_f <= match_wv;
+        if (ci && bank_we) bank <= bank_wv;
+        if (ci && soft_on_i) soft_en <= 1'b1;
+        if (ci && soft_off_i) soft_en <= 1'b0;
         if (qual && hs_armed) hs_armed <= 1'b0;
-        else if (c && arm_i) hs_armed <= 1'b1;
-        else if (c && soft_off_i) hs_armed <= 1'b0;
-        if (c && nostuff_i) stuff_on <= 1'b0;
-        if (c && (stuff_i || chain_rst_i)) stuff_on <= 1'b1;
+        else if (ci && arm_i) hs_armed <= 1'b1;
+        else if (ci && soft_off_i) hs_armed <= 1'b0;
+        if (ci && nostuff_i) stuff_on <= 1'b0;
+        if (ci && (stuff_i || chain_rst_i)) stuff_on <= 1'b1;
 
         // ---- TX chain state ----
         if (tx_emit) begin
@@ -744,21 +777,21 @@ module tle_lane #(
         rx_v <= rx_deliver ? 1'b1 : ((c && in_dec_i) ? 1'b0 : rx_v);
 
         // ---- CRC: chain update, then instruction override ----
-        if (c && crc_we) crc <= crc_wv;
+        if (ci && crc_we) crc <= crc_wv;
         else if (tx_emit && tx_is_data && crc_run && !f_crc_src_rx) crc <= crc_step(crc, tx_b);
         else if (rx_deliver && crc_run && f_crc_src_rx) crc <= crc_step(crc, rx_d);
-        if (c && crc_run_we) crc_run <= crc_run_wv;
+        if (ci && crc_run_we) crc_run <= crc_run_wv;
 
         // ---- `sync chain` overrides the chain state ----
-        if (c && chain_rst_i) begin
+        if (ci && chain_rst_i) begin
           rx_v <= 1'b0; tx_run <= 3'd0; rx_run <= 3'd0; tx_last <= 1'b0; rx_last <= 1'b0;
           man_pending <= 1'b0;
         end
 
         // ---- sticky flags: set wins over clear ----
-        mismatch  <= set_mis | (mismatch & ~(c & clr_mis));
-        stuff_err <= set_se  | (stuff_err & ~(c & clr_se));
-        edge_f    <= qual    | (edge_f & ~(c & clr_edge));
+        mismatch  <= set_mis | (mismatch & ~(ci & clr_mis));
+        stuff_err <= set_se  | (stuff_err & ~(ci & clr_se));
+        edge_f    <= qual    | (edge_f & ~(ci & clr_edge));
 
         // ---- NCO ----
         if (hard) begin

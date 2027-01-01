@@ -114,3 +114,43 @@ if { [llength $tle_imem_d] > 0 } {
         set_disable_timing -from D -to Q $tle_latch_cells
     }
 }
+
+# ---------------------------------------------------------------------------------------------
+# Timed-Lane Engine: hold
+#
+# The generic file asks for 0.25 ns of clock uncertainty in hold checks too. In run 53133799682
+# that made the resizer add 6,105 delay cells, 5 to 7 of them (3 to 5 ns in the slow corner) in
+# series with every path that starts at a program counter. Re-timing that layout without any of
+# them leaves 20 slow-corner setup misses instead of 648, and the smallest hold slack is then
+# +0.05 ns before uncertainty, in the fast corner and with the 5% derate.
+#
+# A hold check launches and captures on the same clock edge, so jitter does not count, and the
+# skew of the real clock tree and the derate are already in the numbers. About 90% of the endpoints
+# that asked for a delay cell are registers that hold their own value, where the two ends share
+# one clock pin. So 0.05 ns is enough for registers. The clock gates of the latch rows sit on an
+# earlier branch of the clock tree than the registers that drive them, so they keep 0.25 ns.
+# The resizer still adds its own margin of 0.2 ns on top (src/config.json).
+# ---------------------------------------------------------------------------------------------
+set_clock_uncertainty -hold 0.05 $clocks
+set tle_icg [get_pins -quiet -of_objects [get_cells -quiet -hierarchical *u_icg] -filter "name==CLK"]
+if { [llength $tle_icg] > 0 } {
+    puts "\[INFO] TLE: [llength $tle_icg] clock gates keep the 0.25 ns hold uncertainty"
+    set_clock_uncertainty -hold $::env(CLOCK_UNCERTAINTY_CONSTRAINT) $tle_icg
+}
+
+# A latch output changes only in the clock after the host wrote its row. That can reach a register
+# too early only if the lane is executing that very word at that moment, which docs/isa.md rules
+# out. Setup from the latches stays timed.
+set tle_latch_g [all_registers -level_sensitive -clock_pins]
+if { [llength $tle_latch_g] > 0 } {
+    puts "\[INFO] TLE: hold from [llength $tle_latch_g] latch outputs is a false path"
+    set_false_path -hold -from $tle_latch_g
+}
+
+# Signal edges: the library allows 2.5 ns. Single small gates on 2 to 3 mm wires met that on
+# estimated wires and then took 5 to 10 ns in the slow corner. Place and route works to 1 ns. In
+# that run 295 gates missed this at typical and 818 in the slow corner, so it costs about that many
+# buffers. Sign-off reports against the library's own limit.
+if { ![info exists ::env(STEP_ID)] || $::env(STEP_ID) ne "OpenROAD.STAPostPNR" } {
+    set_max_transition 1.0 [current_design]
+}

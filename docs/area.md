@@ -126,6 +126,18 @@ The shared shifters are still in the final build. LibreLane 3.1.0 declares `SYNT
 synthesis script never reads it and always runs SHARE. Removing the merges needs an RTL rewrite
 of the shifters (same behaviour, written as explicit multiplexer stages).
 
+### What changes next
+
+The build above has the old shifters and the old hold settings. Two changes for the slow corner are in the source and have not been built yet:
+
+- **Hold settings** ([`src/tle.sdc`](../src/tle.sdc)). All paths from a program counter carry 5 to 7 delay cells, 3 to 5 ns in the slow corner. Re-timing
+  the finished layout with the delay cells set to zero leaves 20 failing endpoints instead of 648. About 90% of the delay cells protect registers that
+  only hold their own value, where the two ends share one clock pin. They were asked for by the generic 0.25 ns of hold uncertainty, now 0.05 ns
+  for registers and still 0.25 ns for clock gates. Repeating only the delay-cell step on the placed design adds about 2,600 instead of 5,700.
+- **Shifters and enables** (`src/tle_lane.v`). One rotator written as five rows of multiplexers does all `in` and `out` shifts, and
+  instructions that never wait no longer use the stall signal. In Yosys and ABC the lane is 26% faster and 2.5% smaller.
+  `formal/same_lane.sh` proves that it behaves exactly as before.
+
 ## 3. What it took to get here
 
 | Build | Change | Result |
