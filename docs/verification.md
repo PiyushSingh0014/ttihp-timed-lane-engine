@@ -20,20 +20,21 @@ formally. The final layout is then checked by the Tiny Tapeout flow.
 |---|---|---|---|
 | Protocol tests | 18 programs for known protocols, and 3 for protocols picked after the freeze, against independent references | pass | `model/tests/test_examples.py`, `test_protocols.py`, `test_blind.py` |
 | Host library | Every driver class against the same device models, one of them through the real SPI pins | pass | `model/tests/test_hostlib.py` |
-| Lockstep | RTL against model, every pad, every clock: 24 directed scenarios and 24 random seeds | pass | `model/tests/test_lockstep.py` |
-| Golden waveforms | 24 scenarios reproduce their stored pad waveforms exactly | 24 of 24 | `model/tests/test_golden.py` |
+| Trained decoder | The proven noise limit of 15 line codes, tried on the model at the limit and beyond it | no wrong bit at the limit | `model/tests/test_neural.py` |
+| Frame repair | Damaged CAN and USB frames are repaired to what was sent | pass | `model/tests/test_neural.py` |
+| Lockstep | RTL against model, every pad, every clock: 28 directed scenarios and 48 random seeds | pass | `model/tests/test_lockstep.py` |
+| Golden waveforms | 28 scenarios reproduce their stored pad waveforms exactly | 28 of 28 | `model/tests/test_golden.py` |
 | Formal proofs | FIFOs, bit stuffing, CRC and pad safety for all inputs; one reachability task | 5 of 5 | `formal/` |
 | Planted bugs | 9 deliberate RTL bugs that the proofs must notice | 9 of 9 caught | `formal/run_formal.py` |
-| Functional coverage | 176 behaviours, measured on the lockstep stimulus | 175 (99%) | [`coverage.md`](coverage.md) |
-| Pin-level, RTL | Host port and UART through the chip's pins, cocotb | 3 of 3 | `test/` |
-| Pin-level, gates | The same tests on the netlist after place and route | 3 of 3 | `gl_test` job |
+| Functional coverage | 198 behaviours, measured on the lockstep stimulus | 198 (100%) | [`coverage.md`](coverage.md) |
+| Pin-level, RTL | Host port, UART and the repair of a damaged CAN frame through the chip's pins, cocotb | 4 of 4 | `test/` |
+| Pin-level, gates | The same tests on the netlist after place and route | 4 of 4 | `gl_test` job |
 | Layout | Precheck with IHP's KLayout DRC deck, LVS, antenna, hold timing | pass | `gds` and `precheck` jobs, [`area.md`](area.md) |
 
-The simulation suite is 125 pytest tests and 3 cocotb tests. The last full run of simulation, proofs,
-coverage and golden waveforms was on 17 December 2026 at commit `082ea8a`. The RTL, model, programs and tests
-have not changed since. The gate-level and layout results are from the build of `main` at `4c06112`
-([run 52264480622](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine/actions/runs/52264480622),
-28 December 2026).
+The simulation suite is 187 pytest tests and 4 cocotb tests. The trained decoder and frame repair were added on
+1 January 2027, and everything was run again with them. The gate-level and layout results are from the build of commit `baa7a44`
+([run 53133799682](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine/actions/runs/53133799682),
+1 January 2027).
 
 ## 2. Bugs found
 
@@ -64,14 +65,20 @@ All three worked on their first run. [`blind.md`](blind.md) describes this and t
 
 `test_lockstep.py` records the pad inputs of a scenario, applies them to the RTL in Icarus Verilog and
 compares all 24 output values (`uo_out`, `uio_out`, `uio_oe`) with the model on every clock. The scenarios load their
-programs through the SPI pins, so the host port is tested all the time. There are three kinds:
+programs through the SPI pins, so the host port is tested all the time. There are five kinds:
 
-- 24 directed scenarios, which between them run every example program;
+- 28 directed scenarios, which between them run almost every example program;
 - 12 seeds of random instructions, settings, routes and inputs;
 - 12 seeds of `random_chain_scenario`, where the coding-chain and clock settings fit together and the encoder is
-  looped back into the receiver, so that the deep states are reached.
+  looped back into the receiver, so that the deep states are reached;
+- 12 more of these with trained decoders of random weights and tables;
+- 12 seeds of `repair_fuzz`: short frames from a noisy line through frame repair, with random CRCs, weights and limits.
 
 The simulated RTL is the one that is built, including the latch-based program memory.
+
+To check the tests themselves, seven errors were put into the RTL of the two newest blocks, one at a time. At first the random tests missed
+four. They were made sharper and two directed scenarios were added, and now six of the seven are caught. The seventh stops a sum at
+510 instead of 511, which no pin can show.
 
 ## 5. Formal proofs
 
@@ -147,24 +154,25 @@ python3 formal/run_formal.py --keep work  # keep counterexample traces (VCD) in 
 ## 6. Coverage
 
 `model/tests/coverage.py` wraps the model's lane step (without changing the model) and
-records 176 behaviour bins: every opcode, every jump condition taken and not taken, every
+records 198 behaviour bins: every opcode, every jump condition taken and not taken, every
 `in`/`out`/`mov`/`set` source and destination, every stall reason, tick tags, side-set,
 delays, wrap, every coding-chain event (NRZ/NRZI/Manchester bits, stuff bits of both kinds,
 symbols, differential, inversion, CRC steps from both sources, readback mismatch, stuff
 error), NCO ticks, hard and soft sync (pulled back, pushed on, clamped to SJW, outside the
-window), and FIFO corners. Because the lockstep tests prove the RTL equals the model on the
+window), FIFO corners, and every outcome of the trained decoder and frame repair. Because the lockstep tests prove the RTL equals the model on the
 same stimulus, this measures what the RTL was exercised on too.
 
-The first report showed the fully random lockstep stimulus reached 151 of 176 bins: random
+The first report showed the fully random lockstep stimulus reached 151 of the 176 bins it had then: random
 configuration words almost never form a working coding chain. A second generator,
 `random_chain_scenario` (self-consistent chain and NCO settings, encoder pins looped back into
 the RX chain, a weighted instruction mix), raised that to 168, and the 12 new seeds pass
-lockstep. The current numbers and the remaining holes are in [`coverage.md`](coverage.md).
+lockstep. Two more generators for the trained decoder and frame repair
+were added with those blocks. The current numbers are in [`coverage.md`](coverage.md).
 
 ## 7. Golden waveforms
 
-`model/tests/golden/<scenario>.txt.gz` holds, for each of the 24 directed lockstep scenarios
-(between them every example program, including the blind-protocol ones), the pad inputs and
+`model/tests/golden/<scenario>.txt.gz` holds, for each of the 28 directed lockstep scenarios
+(between them almost every example program, including the blind-protocol ones), the pad inputs and
 outputs on every cycle where a pad changes. `test_golden.py` reruns each scenario and fails on
 the first differing cycle, saying whether the outputs changed (a behaviour change) or the
 inputs changed first (the test, or the program it loads, changed). The lockstep tests compare
@@ -177,9 +185,9 @@ GTKWave.
 
 ## 8. Gate-level simulation and layout checks
 
-On every build the `gl_test` job runs the three pin-level tests on the netlist that comes out of place and route,
+On every build the `gl_test` job runs the pin-level tests on the netlist that comes out of place and route,
 with the foundry's cell models. They read the ID register over SPI, load a program into the latch memory, send four
-bytes by UART and receive four bytes back on a second lane. This checks that synthesis, the clock gates and the
+bytes by UART, receive four bytes back on a second lane, and repair a damaged CAN frame. This checks that synthesis, the clock gates and the
 latches kept the behaviour. It is a functional simulation without wire delays. Timing is covered by static timing
 analysis in three corners, reported in [`area.md`](area.md#2-timing).
 
@@ -192,9 +200,10 @@ checks run inside the flow and report no errors.
   on a board, and the host library has not run on an RP2350.
 - **Real devices.** The bus partners are models written from specifications. A real USB hub or CAN network may do things
   they do not. USB is checked at packet level; there is no enumeration.
-- **Timing at the slow corner.** 60 MHz is not met at 1.08 V and 125 °C. The limit there is about 55 MHz.
-- **Gate-level depth.** The gate-level tests cover the host port and UART, not every protocol.
-- **One coverage hole.** No stimulus reaches a soft sync with an edge outside the window.
+- **Timing at the slow corner.** 60 MHz is not met at 1.08 V and 125 °C. The limit there is about 50 MHz.
+- **Gate-level depth.** The gate-level tests cover the host port, UART and one CAN frame, not every protocol.
+- **Training.** The proof covers a line code as it was described or recorded, with a correct bit clock. It says nothing about a signal
+  that looks different. `test_neural.py` runs the limit together with the real clock recovery for four codes only.
 - **Lane control flow is not proved formally.** The proofs cover the FIFOs, stuffing, CRC and pads. The rest of the lane rests on lockstep.
 
 ## 10. Running it

@@ -10,36 +10,37 @@ events. A bin is hit when the behaviour happened at least once.
 - **Random**: 12 seeds of each constrained-random generator of the lockstep
   tests: `test_lockstep_random` (random instruction words, configuration, pad routing and
   pad inputs) and `test_lockstep_random_chain` (self-consistent coding-chain and NCO
-  settings, encoder pins looped back into the RX chain, weighted instruction mix).
-- **All**: random plus the 24 directed lockstep scenarios (every example
+  settings, encoder pins looped back into the RX chain, weighted instruction mix), and
+  `test_lockstep_random_receiver` (the same with trained decoders of random weights, and
+  frame repair with random CRCs, weights and noisy data).
+- **All**: random plus the 28 directed lockstep scenarios (every example
   program on its bus model).
 
-**Random: 168/176 bins (95%). All: 175/176 bins (99%).**
+**Random: 194/198 bins (98%). All: 198/198 bins (100%).**
 
 | Group | Random | All | Not hit by any stimulus |
 |---|---|---|---|
 | opcode | 14/14 | 14/14 | - |
-| jmp | 26/29 | 29/29 | - |
+| jmp | 31/31 | 31/31 | - |
 | wait | 8/8 | 8/8 | - |
 | in | 11/11 | 11/11 | - |
 | out | 11/11 | 11/11 | - |
 | push/pull | 8/8 | 8/8 | - |
-| mov | 19/19 | 19/19 | - |
+| mov | 20/20 | 20/20 | - |
 | set | 6/6 | 6/6 | - |
 | evt | 6/6 | 6/6 | - |
 | sync/crc/cmp/add/cfg | 22/22 | 22/22 | - |
 | issue | 9/9 | 9/9 | - |
 | tx chain | 10/10 | 10/10 | - |
-| rx chain | 7/8 | 8/8 | - |
-| nco/dpll | 7/11 | 10/11 | soft: edge outside window |
+| rx chain | 8/8 | 8/8 | - |
+| nco/dpll | 8/11 | 11/11 | - |
+| trained decoder | 5/6 | 6/6 | - |
+| frame repair | 13/13 | 13/13 | - |
 | fifo | 4/4 | 4/4 | - |
 
 ## Bins only the directed scenarios reach
 
-- jmp: mismatch taken
-- jmp: crc_ok taken
-- jmp: !x not taken
-- rx chain: crc_ok seen
 - nco/dpll: soft: phase pulled back
 - nco/dpll: soft: phase pushed on
 - nco/dpll: soft: clamped to sjw
+- trained decoder: sum at its limit

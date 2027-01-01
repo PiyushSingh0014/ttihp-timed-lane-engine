@@ -10,6 +10,7 @@ a markdown report.
 """
 
 import argparse
+import multiprocessing
 import os
 import sys
 import time
@@ -23,24 +24,40 @@ from host import SpiHost                                       # noqa: E402
 import test_lockstep as L                                      # noqa: E402
 
 
-def run_random(seeds, cov=None):
-    """Both constrained-random generators of the lockstep tests, same seeds."""
-    cov = cov or Coverage()
+GENERATORS = {
+    'random': L.random_scenario,
+    'chain': L.random_chain_scenario,
+    'neural': lambda seed: L.random_chain_scenario(seed, neural=True),
+    'repair': lambda seed: lambda rec, host: L.repair_fuzz(rec, host, seed),
+}
+
+
+def run_one(job):
+    """Hits of one stimulus: (generator, seed), or (None, name of a directed scenario)."""
+    gen, which = job
+    cov = Coverage()
     with cov:
-        for seed in seeds:
-            for gen in (L.random_scenario, L.random_chain_scenario):
-                rec = L.Recorder()
-                gen(seed)(rec, SpiHost(rec, half_period=6))
+        rec = L.Recorder()
+        sc = GENERATORS[gen](which) if gen else L.SCENARIOS[which]
+        sc(rec, SpiHost(rec, half_period=6))
+    return cov.hits
+
+
+def run(jobs):
+    cov = Coverage()
+    with multiprocessing.Pool() as pool:
+        for hits in pool.imap_unordered(run_one, jobs):
+            cov.hits.update(hits)
     return cov
 
 
-def run_directed(cov=None):
-    cov = cov or Coverage()
-    with cov:
-        for name, sc in L.SCENARIOS.items():
-            rec = L.Recorder()
-            sc(rec, SpiHost(rec, half_period=6, ui_extra=0))
-    return cov
+def run_random(seeds):
+    """The constrained-random generators of the lockstep tests, same seeds."""
+    return run([(gen, seed) for seed in seeds for gen in GENERATORS])
+
+
+def run_directed():
+    return run([(None, name) for name in L.SCENARIOS])
 
 
 def pct(a, b):
@@ -53,7 +70,7 @@ def report(seeds):
     t_rnd = time.time() - t0
     both = Coverage()
     both.hits.update(rnd.hits)
-    run_directed(both)
+    both.hits.update(run_directed().hits)
     t_all = time.time() - t0
     sr, sa = rnd.summary(), both.summary()
     hr, tot = rnd.total()
@@ -71,7 +88,9 @@ def report(seeds):
         f'- **Random**: {len(seeds)} seeds of each constrained-random generator of the lockstep',
         '  tests: `test_lockstep_random` (random instruction words, configuration, pad routing and',
         '  pad inputs) and `test_lockstep_random_chain` (self-consistent coding-chain and NCO',
-        '  settings, encoder pins looped back into the RX chain, weighted instruction mix).',
+        '  settings, encoder pins looped back into the RX chain, weighted instruction mix), and',
+        '  `test_lockstep_random_receiver` (the same with trained decoders of random weights, and',
+        '  frame repair with random CRCs, weights and noisy data).',
         f'- **All**: random plus the {len(L.SCENARIOS)} directed lockstep scenarios (every example',
         '  program on its bus model).',
         '',

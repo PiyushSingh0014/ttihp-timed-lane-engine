@@ -28,7 +28,7 @@ TICK = {'': 0, 'b': 1, 's': 2, 'm': 3}          # none, @b boundary, @s sample, 
 
 JMP_COND = {'': 0, '!x': 1, 'x--': 2, '!y': 3, 'y--': 4, 'x!=y': 5, 'pin': 6,
             '!osre': 7, 'match': 8, 'mismatch': 9, 'crc_ok': 10, 'stuff_err': 11,
-            'edge': 12, '!txe': 13, '!pin': 14}
+            'edge': 12, '!txe': 13, '!pin': 14, 'fixed': 15}
 # Sticky flags that a JMP test clears whenever the JMP executes:
 STICKY_CONDS = ('mismatch', 'stuff_err', 'edge')
 
@@ -38,11 +38,12 @@ OUT_DST = {'pins': 0, 'pindirs': 1, 'x': 2, 'y': 3, 'null': 4, 'enc': 5, 'pc': 6
 MOV_DST = {'pins': 0, 'pindirs': 1, 'x': 2, 'y': 3, 'osr': 4, 'isr': 5, 'pc': 6, 'crc': 7}
 MOV_OP = {'': 0, '!': 1, '::': 2}
 MOV_SRC = {'pins': 0, 'x': 1, 'y': 2, 'null': 3, 'time': 4, 'crc': 5, 'isr': 6, 'osr': 7}
+MOV_OP_FIX = 3        # `mov dst, fix`: the repair word (the source field is ignored)
 SET_DST = {'pins': 0, 'pindirs': 1, 'x': 2, 'y': 3, 'sym': 4}
 EVT_OP = {'set': 0, 'clr': 1, 'wait1': 2, 'wait0': 3}
 SYNC_MODE = {'hard': 0, 'arm': 1, 'soft': 2, 'off': 3, 'clrf': 4, 'chain': 5,
              'nostuff': 6, 'stuff': 7}
-CRC_OP = {'init': 0, 'hold': 1, 'run': 2}
+CRC_OP = {'init': 0, 'hold': 1, 'run': 2, 'fix': 3}
 
 # Source vector seen by taps and `wait gpio`: 32 entries
 #  0-7  ui_in[0..7] (synchronised, optionally filtered)
@@ -61,6 +62,22 @@ G_ID, G_CTRL, G_EVT, G_FILT, G_TIME, G_STEP, G_HGPIO = 0x00, 0x01, 0x02, 0x03, 0
 G_PADCFG = 0x08            # 0x08..0x0B, four pads per word
 LANE_BASE, LANE_STRIDE = 0x40, 0x20
 IMEM_BASE, IMEM_STRIDE = 0x100, 0x20
+WMEM_BASE, WMEM_STRIDE = 0x180, 0x20      # trained decoder weights, 8 words per lane (write-only)
+
+# Trained decoder: N_NEURONS neurons with one signed 4-bit weight for each 1/16 of a bit, then a
+# table of 64 bits addressed by {signs of the previous bit, signs of this bit}.
+#   words 0-5: neuron n, slots 8h..8h+7 in word 2n+h, slot 8h+i in bits [4i+3:4i]
+#   words 6-7: the table, entry 0 in bit 0 of word 6
+N_NEURONS = 3
+WMEM_WORDS = 8
+ACC_MAX = 511         # the sums saturate at +-511 (10-bit signed)
+
+# Frame repair: the FIX_K least certain bits under the CRC are remembered with their syndromes.
+# Built in lane FIX_LANE only. In other lanes `crc fix` never finds a repair.
+FIX_LANE = 0
+FIX_K = 4
+FIX_MAX_POS = 126     # bits after this position are never repaired
+FIX_CYCLES = 16       # clocks from `crc fix` until `jmp fixed` and `mov dst, fix` are valid
 
 L_SHIFTCTL, L_PINCTL, L_TAPS0, L_TAPS1 = 0x00, 0x01, 0x02, 0x03
 L_NCO0, L_NCO1, L_NCOSP, L_DPLL = 0x04, 0x05, 0x06, 0x07
@@ -87,7 +104,9 @@ FIELDS = {
     'inc0': (L_NCO0, 0, 24), 'inc1': (L_NCO1, 0, 24),
     'sp0': (L_NCOSP, 0, 8), 'sp1': (L_NCOSP, 8, 8), 'hs_preset': (L_NCOSP, 16, 8),
     'sjw': (L_DPLL, 0, 8), 'window': (L_DPLL, 8, 8),
+    'fix_thr': (L_DPLL, 16, 6), 'fix_pair': (L_DPLL, 22, 1),
     # CHAIN
+    'nn_en': (L_CHAIN, 0, 1),
     'rx_en': (L_CHAIN, 1, 1), 'tx_code': (L_CHAIN, 2, 2),
     'rx_nrzi': (L_CHAIN, 4, 1), 'invert': (L_CHAIN, 5, 1), 'nrzi_one_toggles': (L_CHAIN, 6, 1),
     'diff': (L_CHAIN, 7, 1), 'enc_pin': (L_CHAIN, 8, 3), 'stuff_n': (L_CHAIN, 11, 3),
@@ -111,6 +130,24 @@ def lane_addr(lane, off):
 
 def imem_addr(lane, i):
     return IMEM_BASE + IMEM_STRIDE * lane + i
+
+
+def wmem_addr(lane, i):
+    return WMEM_BASE + WMEM_STRIDE * lane + i
+
+
+def pack_weights(weights, table):
+    """3 x 16 weights (-7..7) and a 64-entry table -> the 8 words of a lane's weight memory."""
+    if len(weights) != N_NEURONS or any(len(w) != 16 for w in weights) or len(table) != 64:
+        raise ValueError('a decoder is 3 x 16 weights and a table of 64 bits')
+    words = []
+    for w in weights:
+        if any(not -7 <= v <= 7 for v in w):
+            raise ValueError('weights are -7..7')
+        for h in (0, 8):
+            words.append(sum((w[h + i] & 0xF) << (4 * i) for i in range(8)))
+    bits = sum((int(b) & 1) << i for i, b in enumerate(table))
+    return words + [bits & 0xFFFFFFFF, bits >> 32]
 
 
 def pack_fields(values):

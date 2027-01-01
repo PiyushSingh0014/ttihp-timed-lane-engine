@@ -3,7 +3,9 @@
 The Timed-Lane Engine (TLE) is a chip that speaks serial protocols from software. It has three
 small processors, called **lanes**, that drive and sample pins on exact clock cycles. Around
 each lane sits the hardware that most wire protocols need and that software is worst at: a bit
-clock that follows the sender, CRC, bit stuffing and line codes. A new protocol is a new
+clock that follows the sender, CRC, bit stuffing and line codes. Each lane also has a
+small **trained decoder** that learns on a PC how to read a noisy signal, with a proven noise limit, and lane 0 can
+**repair** a frame whose CRC is wrong. A new protocol is a new
 program of at most 32 instructions, not a new chip.
 
 This page explains the structure and why it looks this way. The exact behaviour of every
@@ -14,11 +16,13 @@ instruction and register is in [`isa.md`](isa.md), and programs are written with
 |---|---|
 | Process and slot | IHP sg13cmos5l (130 nm), Tiny Tapeout 8x4 tiles |
 | Clock | 60 MHz target, one clock domain ([timing by corner](area.md#2-timing)) |
-| Lanes | 3, identical, one instruction per clock each |
+| Lanes | 3, one instruction per clock each |
 | Program memory | 32 instructions x 24 bits per lane, writable by the host |
+| Trained decoder | in every lane: 3 neurons with 16 weights of 4 bits, and a 64-entry table |
+| Frame repair | in lane 0: up to 4 wrong decisions per frame, CRCs up to 16 bits |
 | Data path to the host | two 4 x 32-bit FIFOs per lane, over a 4-pin SPI port |
 | Pins | 13 lane inputs, 15 lane outputs (8 of them bidirectional), 4 pins for the host |
-| RTL | [`tt_um_piyushsingh0014_tle.v`](../src/tt_um_piyushsingh0014_tle.v) (top, host port, fabric), [`tle_lane.v`](../src/tle_lane.v) (one lane) |
+| RTL | [`tt_um_piyushsingh0014_tle.v`](../src/tt_um_piyushsingh0014_tle.v) (top, host port, fabric), [`tle_lane.v`](../src/tle_lane.v) (one lane), [`tle_neural.v`](../src/tle_neural.v) (trained decoder), [`tle_repair.v`](../src/tle_repair.v) (frame repair) |
 
 ## 1. The idea
 
@@ -121,6 +125,25 @@ driving. A difference sets a sticky flag, which is how the CAN program loses arb
 Every stage can be left off. A lane with the whole chain off is a plain timed state machine, which
 is what the UART, SPI, I2C, JTAG and SWD programs use.
 
+### Trained decoder
+
+A normal receiver decides each bit from one sample. If a false pulse hits that sample, the bit is wrong. The trained
+decoder looks at the whole bit. Three neurons add up the line level over the bit, each with its own 16 weights, and a
+table turns the signs of the three sums, for this bit and the one before, into the decoded bit. There is no multiplier: a
+neuron only adds or subtracts a 4-bit weight.
+
+The weights are not written by hand. The [training tool](../model/tle/train.py) finds them from a description of the signal or
+from a recording. It then proves, for every possible sequence of bits, how far edges may move and how long a false pulse may last
+before any bit can be wrong. The chip only runs the trained decoder, so its timing stays as exact as that of everything else.
+
+It reads line codes that the one-sample receiver has no mode for, such as Miller, FM0 or pulse-width codes.
+
+### Frame repair
+
+The first neuron's sum also says how certain a bit is. Lane 0 remembers the four least certain bits of each
+frame. If the CRC is wrong at the end, it tries the 15 ways to flip them, one per clock, and the first that makes the CRC
+right is the repair. The program reports to the host which bits were changed, so the host decides whether to trust them.
+
 ### Shift registers and FIFOs
 
 `OSR` and `ISR` shift 1 to 32 bits per instruction in either direction and can refill from or
@@ -163,7 +186,7 @@ on a PC against the model and is written to run under MicroPython on the demo bo
 
 ## 6. Clock, reset and memories
 
-- **One clock.** Everything runs on `clk`. The only gated clocks are the write enables of the program memory.
+- **One clock.** Everything runs on `clk`. The only gated clocks are the write enables of the program memory and of the decoder weights.
 - **Reset.** Asynchronous assert and synchronous release behind two flip-flops. All flip-flops use the
   asynchronous reset pin that the library's cells have anyway.
 - **Program memory** is an array of latches, one clock gate per row. A latch bit takes about half the area of a
@@ -182,6 +205,8 @@ on a PC against the model and is written to run under MicroPython on the demo bo
 | Per-lane program memory | One shared memory, as in PIO | Every lane can fetch on every clock, with no arbitration and no change in timing when another lane is loaded |
 | 24-bit instructions | 16 bits, as in PIO | Room for the tick tag, 8-bit immediates and a full side-set/delay field together |
 | Stuff bits sent by hardware while the instruction waits | A one-bit buffer in front of the encoder | With a buffer, a stuff bit could collide with an end-of-frame symbol |
+| Trained decoder with a proof | A neural network that names or reads any protocol | In our tests a decision tree named protocols almost as well, and a network's answer for unseen noise cannot be guaranteed. Three neurons are small enough to check every case |
+| Frame repair in one lane | In all three | It costs as much area as a trained decoder, and one repaired receiver at a time is enough for the protocols we have |
 | Python model as the specification | Prose, or the RTL itself | RTL, assembler, tests and documents are all checked against one executable description |
 
 ## 8. Known limits
@@ -195,7 +220,10 @@ These are real limits of this version. The first three came out of the
 - A counted pulse is limited to 255 ticks per FIFO byte in the program that uses this.
 - Turning stuffing back on in the middle of a long run does not insert a stuff bit until the run ends. Programs
   start stuffed frames with `sync chain`, which avoids it.
+- Frame repair cannot fix a wrong stuff bit, because that shifts every bit after it, and it can only count to bit 126.
+- A trained decoder delivers a bit after its end. A program that must answer within the same bit, such as a CAN
+  acknowledge, has to use the one-sample receiver.
 - 32 instructions per lane. The CAN receiver uses all of them.
 - Host throughput, as described in section 5.
 - At 60 MHz, timing is met in the typical and fast corners but not in the slow corner (1.08 V, 125 °C), where the
-  limit is about 55 MHz. See [`area.md`](area.md#2-timing).
+  limit is about 50 MHz. See [`area.md`](area.md#2-timing).

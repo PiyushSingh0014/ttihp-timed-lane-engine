@@ -176,6 +176,10 @@ Fractions of a bit are written as `75%` or `0.75`, from 0 up to but not includin
 |---|---|
 | `.encoder nrz/nrzi/manchester [options]` | line code for `out enc` |
 | `.decoder nrz/nrzi [options]` | turn on the receive chain and choose its line code |
+| `.decoder neural` | receive with the trained decoder instead; needs the next two |
+| `.neuron N w0 ... w15` | weights of neuron N (0 to 2), -7 to 7, one for each 1/16 of a bit |
+| `.table 0x...` | the 64-entry decision table. `python -m tle.train` prints all these lines |
+| `.repair T [pair]` | lane 0 only: frame repair from bits with a doubt below T (1 to 63); `pair` for NRZI |
 | `.stuff N [ones/identical]` | stuff and destuff after N (1 to 7) ones or N identical bits; default `ones` |
 | `.readback` | compare every received sample with the driven level and set `mismatch`; needs `.decoder` |
 | `.crc poly=P [width=W] [init=zeros/ones] [xorout=zeros/ones] [residue=R] [src=tx/rx]` | CRC over transmitted or received data bits; defaults are width 16, zeros, zeros, 0, `tx` |
@@ -227,6 +231,9 @@ Side-set and delay share five bits. With `.side_set 1` the longest delay is 15 c
 | `sync chain`, `sync clrf` | reset the coding chain, or clear the sticky flags |
 | `sync nostuff`, `sync stuff` | turn stuffing off or on |
 | `crc init`, `crc hold`, `crc run` | load the start value and run, pause, or continue |
+| `crc fix [16]` | look for a frame repair; the 16 clocks of delay are the longest search |
+| `mov DST, fix` | copy the repair word |
+| `jmp fixed, L` | jump if the CRC was right or a repair was found |
 | `cfg B` | use NCO bank B |
 
 ## 6. Using the coding chain
@@ -266,6 +273,22 @@ bits:
 
 For the receive side, see [`usb_ls_rx.tla`](../examples/usb_ls_rx.tla) (hard sync, then soft sync, NRZI, end of packet)
 and [`can_rx.tla`](../examples/can_rx.tla) (CRC check with an acknowledge in the same frame).
+
+### Training a receiver
+
+`tle.train` finds the weights and the table for a line code and prints the directives to paste into a program:
+
+```
+cd model
+python -m tle.train manchester --rate 1e6 --edge 5%
+```
+
+`--edge` is how far edges may move, and the tool prints the proven limit: the longest false pulse that can never cause a
+wrong bit. Frames that use clock recovery should give `--sjw` as well. `train()` takes a description of the signal,
+which is a list of the levels for each bit, and `learn()` takes a recording with known bits. When the real
+signal may differ from its description, teach from a recording: about 400 known bits are enough. `measure()` checks a
+description against a recording. See [`can_rx_repair.tla`](../examples/can_rx_repair.tla) and
+[`usb_ls_rx_repair.tla`](../examples/usb_ls_rx_repair.tla) for complete receivers.
 
 ## 7. Writing a new protocol, step by step
 

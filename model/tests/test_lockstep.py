@@ -27,7 +27,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 EX = os.path.join(ROOT, 'examples')
 SRC = os.environ.get('TLE_RTL_DIR', os.path.join(ROOT, 'src'))
 TB = os.path.join(ROOT, 'test', 'lockstep', 'tb_lockstep.v')
-RTL = [os.path.join(SRC, f) for f in ('tt_um_piyushsingh0014_tle.v', 'tle_lane.v')]
+RTL = [os.path.join(SRC, f) for f in ('tt_um_piyushsingh0014_tle.v', 'tle_lane.v', 'tle_neural.v',
+                                        'tle_repair.v')]
 
 
 class Recorder:
@@ -525,6 +526,211 @@ def sc_blind_sent_tx(rec, host):
     assert frames[1][:3] == (f2[0], f2[1], sent_crc4(f2[1]))
 
 
+MILLER = """
+; python -m tle.train miller --rate 937500 --edge 3.125% (with 60 rounds and 2 tries)
+; proven for all data: edges within +-3.1% of a bit, and a false pulse of up to 12 clocks
+.neuron 0  3 -1  1 -1 -1 -1  0  2  5  6  7  7  5  7  7  4
+.neuron 1  1  5  5  3  5  5  3  2  2  2  1 -1 -3  5  0 -6
+.neuron 2  2 -1  1  3 -2 -4 -4 -7  3  3  5  7  3  7  7  5
+.table 0x042404300c202420
+"""
+
+
+def sc_neural_miller(rec, host):
+    """The trained decoder reads Miller code, which the one-sample receiver cannot, with false
+    pulses at the proven limit; lane 1 reads it too, from its own weights."""
+    from test_neural import PROGRAM, waveform
+    from tle import asm, train
+    rnd = random.Random(12)
+    bits = [rnd.getrandbits(1) for _ in range(104)]
+    wave, idle = waveform(train.CODES['miller'], bits, 64, rnd, move=2, pulse=12)
+    for lane in (0, 1):
+        host.load(asm.assemble_text(PROGRAM.format(
+            lane=lane, rate=937500, preset=1 / 64, sjw=0, decoder=MILLER, edges='both',
+            soft='nop', idle=idle, start=1 - idle)), start=False)
+    host.ui_extra = idle
+    host.write(isa.G_CTRL, [0x33])
+    for v in wave:
+        rec.step(0x40 | v, 0)
+    for lane in (0, 1):
+        words = host.read(isa.lane_addr(lane, isa.L_RXF), 3)
+        got = [(w >> (31 - i)) & 1 for w in words for i in range(32)]
+        assert got[3:] == bits[3:96]
+    host.read(isa.lane_addr(0, isa.L_PCFLAGS), 1)
+
+
+def sc_neural_long_bit(rec, host):
+    """Short pulses hold the bit clock back, so the sums of one bit reach their limit of 511."""
+    from tle import asm
+    text = """
+.lane 2 long
+.tick 937500
+.decoder neural
+.neuron 0  7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7
+.neuron 1  -7 -7 -7 -7 -7 -7 -7 -7 -7 -7 -7 -7 -7 -7 -7 -7
+.neuron 2  1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+.table 0x2222222222222222
+.tap 0 ui0
+.sync_pin 0 fall
+.sjw 25%
+.window 49%
+.in_shift left auto 8
+    sync soft
+rx: in dec, 1
+    jmp rx
+"""
+    host.ui_extra = 1
+    host.load(asm.assemble_text(text), start=False)
+    host.write(isa.G_CTRL, [0x44])
+    top = 0
+    for pulses in (30, 60, 90, 120, 150, 180):
+        for _ in range(pulses):
+            for v in (0, 0, 1, 1, 1, 1, 1, 1, 1, 1):
+                rec.step(0x40 | v, 0)
+                top = max(top, rec.eng.lanes[2].acc0)
+        rec.run(200, ui=1)
+    assert top == isa.ACC_MAX
+    got = host.read(isa.lane_addr(2, isa.L_RXF), 2)
+    assert got[0] & 0xFF == 0xFF
+
+
+def sc_repair_far(rec, host):
+    """Bits after number 126 of a frame are never repaired. The CRC is one parity bit, wrong in
+    both frames; the only uncertain bit is number ~60, then number ~140."""
+    from tle import asm
+    text = """
+.lane 0 far
+.tick 7500000
+.decoder neural
+.neuron 0  7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7
+.neuron 1  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+.neuron 2  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+.table 0xaaaaaaaaaaaaaaaa
+.repair 5
+.crc poly=1 width=1 init=zeros residue=1 src=rx
+.tap 0 ui0
+.in_shift left
+    sync chain
+    crc init
+    set x, 4
+outer:
+    set y, 31
+more:
+    in dec, 1
+    jmp y--, more
+    jmp x--, outer
+    crc fix [16]
+    mov isr, fix
+    push
+end:
+    jmp end
+"""
+    for weak in (60, 140):
+        host.ui_extra = 1
+        host.write(isa.G_CTRL, [0])
+        host.load(asm.assemble_text(text), start=False)
+        host.write(isa.G_CTRL, [0x11])
+        rec.run(8 * weak, ui=1)
+        rec.run(3, ui=0)
+        rec.run(8 * (170 - weak), ui=1)
+        word = host.read(isa.lane_addr(0, isa.L_RXF), 1)[0]
+        assert word == 0xFFFFFFFF if weak > 126 else 55 < word & 0xFF < 65, hex(word)
+        host.read(isa.lane_addr(0, isa.L_PCFLAGS), 1)
+
+
+def sc_can_repair(rec, host):
+    """A clean CAN frame, then one with two weak bits that lane 0 repairs."""
+    from refs import stuff
+    from test_neural import can_bits, can_words_to_bits, weak_bits
+    from tle import hostlib
+    boot(rec, host, 'can_rx_repair.tla')
+    rnd = random.Random(0)
+    for weak in (0, 2):
+        bits = can_bits(rnd, 1)
+        host.ui_extra = 1
+        rec.run(200, ui=0x41)
+        for v in weak_bits(stuff(bits, 5, True), 60, rnd, weak):
+            rec.step(0x40 | v, 0)
+        rec.run(200, ui=0x41)
+        words = host.read(isa.lane_addr(0, isa.L_RXF), 3)
+        fixed, n = hostlib.repair(can_words_to_bits(words[:-1], len(bits)), words[-1])
+        assert fixed == bits and n == weak
+        host.read(isa.lane_addr(0, isa.L_PCFLAGS), 1)
+
+
+REPAIR_FUZZ = """
+.lane 0 fuzz
+.tick {rate}
+.decoder neural
+{weights}
+.repair {thr} {pair}
+.crc poly={poly:#x} width={width} init=ones residue={res:#x} src=rx
+{stuff}
+.in_shift left
+.tap 0 ui0
+.sync_pin 0 {edges}
+.sjw {sjw}%
+    sync chain
+    sync {soft}
+.wrap_target
+    crc init
+    set x, {m}
+outer:
+    set y, {n}
+more:
+    in dec, 1
+    jmp y--, more
+    jmp x--, outer
+    crc fix [{wait}]
+    mov isr, fix
+    push noblock
+    jmp fixed, yes
+    evt set 1
+    jmp again
+yes:
+    evt set 2
+again:
+    {gap}
+.wrap
+"""
+
+
+def repair_fuzz(rec, host, seed, rounds=6):
+    """Frame repair with random CRCs, weights, thresholds and data, many short frames each."""
+    from tle import asm
+    rnd = random.Random(seed)
+    for _ in range(rounds):
+        host.write(isa.G_CTRL, [0])
+        width = rnd.choice([1, 2, 3, 4, 5, 6, 7, 8, 8, 10, 12, 15, 16, 16, 17, 24])
+        host.load(asm.assemble_text(REPAIR_FUZZ.format(
+            thr=rnd.choice([63, 63, 40, 20, 5]), pair=rnd.choice(['', 'pair']), width=width,
+            poly=rnd.getrandbits(width) | 1, res=rnd.getrandbits(width), n=rnd.choice([3, 7, 12, 20, 31]),
+            m=rnd.choice([0, 0, 0, 1, 4]),
+            stuff=rnd.choice(['', '.stuff 3 identical', '.stuff 2 ones']),
+            gap=rnd.choice([f'nop [{rnd.randint(0, 15)}]', 'sync arm', 'sync hard']),
+            soft=rnd.choice(['off', 'soft']), edges=rnd.choice(['rise', 'fall', 'both']),
+            sjw=rnd.randint(1, 49),
+            wait=rnd.choice([0, 5, 15, 16, 16, 16]), rate=rnd.choice([7500000, 7500000, 2000000, 500000]),
+            weights='\n'.join([f'.neuron {k} ' + ' '.join(str(rnd.randint(-7, 7)) for _ in range(16))
+                               for k in range(3)] + [f'.table {rnd.getrandbits(64):#x}']))),
+            start=False)
+        host.write(isa.G_CTRL, [0x11])
+        level, run = 0, 4
+
+        def noise(*_):                                  # ui0 is noisy, quiet or in between
+            nonlocal level, run
+            if rnd.randrange(600) == 0:
+                run = rnd.choice([2, 4, 9, 20, 9999])
+            level ^= rnd.randrange(run) == 0
+            return level, 0
+        host.loop = noise
+        for _ in range(4):
+            host.read(isa.lane_addr(0, isa.L_RXF), 4)
+            host.read(isa.lane_addr(0, isa.L_PCFLAGS), 1)
+        host.read(isa.G_EVT, 1)
+        host.loop = None
+
+
 SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_aborted_reads,
                                          sc_uart_rx_offset, sc_spi,
                                          sc_ws2812_joybus, sc_can, sc_usb, sc_manchester_ps2,
@@ -533,7 +739,8 @@ SCENARIOS = {f.__name__[3:]: f for f in (sc_uart_loopback, sc_rxf_single_and_abo
                                          sc_i2c, sc_jtag, sc_swd, sc_spi_target,
                                          sc_ps2_host_tx, sc_onewire, sc_usb_tx_rx,
                                          sc_can_tx_rx, sc_blind_dshot_wiegand, sc_nec_ir_tx,
-                                         sc_blind_sent_tx)}
+                                         sc_blind_sent_tx, sc_neural_miller,
+                                         sc_neural_long_bit, sc_repair_far, sc_can_repair)}
 
 
 # ------------------------------------------------------------------ runner
@@ -598,6 +805,8 @@ def random_scenario(seed, cycles=3000):
                     w &= ~(0x1F << 13)
                 prog.append(w)
             host.write(isa.imem_addr(lane, 0), prog)
+            weights = random.Random(seed * 4 + lane)         # the decoder may be on: load its latches too
+            host.write(isa.wmem_addr(lane, 0), [weights.getrandbits(32) for _ in range(8)])
         host.write(isa.G_PADCFG, [rnd.getrandbits(32) for _ in range(4)])
         host.write(isa.G_FILT, [rnd.getrandbits(18)])
         host.write(isa.G_EVT, [rnd.getrandbits(16)])
@@ -635,13 +844,14 @@ def test_lockstep_random(rtl_sim, seed):
 
 
 # ------------------------------------------------------------------ constrained random, coding chain
-def random_chain_scenario(seed, cycles=6000):
+def random_chain_scenario(seed, cycles=6000, neural=False):
     """Constrained-random stimulus aimed at the coding chain and the timing hardware (added in
     Phase E2 after the coverage report showed the fully random stimulus rarely reaches them).
     Configuration is random but self-consistent: frequent NCO ticks, a real line code, bit
     stuffing, CRC, DPLL tracking, and taps that loop each lane's own encoder pins back into its
     RX chain. Programs are random instruction words drawn with weights that favour `out enc`,
-    `set sym`, `in dec`, `sync`, `crc` and conditional jumps."""
+    `set sym`, `in dec`, `sync`, `crc` and conditional jumps. With `neural`, most lanes use the
+    trained decoder with random weights and tables, and lane 0 repairs frames."""
     def sc(rec, host):
         rnd = random.Random(1000 + seed)
         pick = rnd.choice
@@ -668,7 +878,7 @@ def random_chain_scenario(seed, cycles=6000):
             if r < 0.50:
                 return word(O['IN'], rnd.getrandbits(8))
             if r < 0.62:
-                return word(O['JMP'], (rnd.randint(0, 14) << 5) | rnd.getrandbits(5))
+                return word(O['JMP'], (rnd.randint(0, 15 if neural else 14) << 5) | rnd.getrandbits(5))
             if r < 0.70:
                 return word(O['SYNC'], rnd.getrandbits(3))
             if r < 0.74:
@@ -697,6 +907,8 @@ def random_chain_scenario(seed, cycles=6000):
 
         for lane in range(isa.N_LANES):
             width = pick([0, 1, 3, 5, 8, 16, rnd.randint(1, 31)])
+            if neural and lane == isa.FIX_LANE and rnd.random() < .8:
+                width = rnd.randint(1, 8)                # short CRCs are often repairable
             own = [isa.SRC_LANE + 2 * lane, isa.SRC_LANE + 2 * lane + 1]
             taps = [pick(own + own + [rnd.randint(0, 31)]) for _ in range(8)]
             vals = dict(
@@ -725,6 +937,11 @@ def random_chain_scenario(seed, cycles=6000):
                 match1=rnd.getrandbits(16), mask1=pick([0, 1, 3, 0xF, rnd.getrandbits(16)]))
             for i, t in enumerate(taps):
                 vals[f'tap{i}'] = t
+            if neural:
+                vals.update(nn_en=int(rnd.random() < .8), rx_en=1, fix_pair=rnd.getrandbits(1),
+                            fix_thr=pick([63, 63, rnd.getrandbits(6)]),
+                            crc_src_rx=int(rnd.random() < .8))
+                host.write(isa.wmem_addr(lane, 0), [rnd.getrandbits(32) for _ in range(8)])
             regs = isa.pack_fields(vals)
             host.write(isa.lane_addr(lane, 0), [regs.get(r, 0) for r in range(13)])
             host.write(isa.imem_addr(lane, 0), program())
@@ -770,3 +987,18 @@ def test_lockstep_random_chain(rtl_sim, seed):
     for cyc, (m, r) in enumerate(zip(rec.outs, rtl)):
         if m != r:
             pytest.fail(f'chain seed {seed}: first mismatch at cycle {cyc}: model {m} rtl {r}')
+
+
+@pytest.mark.parametrize('seed', range(N_RANDOM_CHAIN))
+@pytest.mark.parametrize('kind', ['neural', 'repair'])
+def test_lockstep_random_receiver(rtl_sim, kind, seed):
+    rec = Recorder()
+    host = SpiHost(rec, half_period=6)
+    if kind == 'neural':
+        random_chain_scenario(seed, neural=True)(rec, host)
+    else:
+        repair_fuzz(rec, host, seed)
+    rtl = run_rtl(rtl_sim, f'{kind}{seed}', rec.ins)
+    for cyc, (m, r) in enumerate(zip(rec.outs, rtl)):
+        if m != r:
+            pytest.fail(f'{kind} seed {seed}: first mismatch at cycle {cyc}: model {m} rtl {r}')

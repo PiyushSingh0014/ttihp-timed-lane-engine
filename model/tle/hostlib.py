@@ -56,6 +56,22 @@ def _popcount(v):
     return n
 
 
+def repair(bits, word):
+    """Apply a lane's repair word to the received bits it counts from (`crc init` = bit 0).
+
+    Returns (bits, number of wrong decisions corrected). The chip found these bits by making the
+    CRC right, so a repaired frame is very likely, not certainly, what was sent."""
+    bits = list(bits)
+    n = 0
+    for i in range(4):
+        b = (word >> (8 * i)) & 0xFF
+        if b != 0xFF:
+            n += 1
+            for p in (b & 0x7F, (b & 0x7F) + 1)[:1 + (b >> 7)]:
+                bits[p] ^= 1
+    return bits, n
+
+
 # =========================================================================== chip level
 class Tle:
     """The chip: program loading, lane control, FIFOs and event flags."""

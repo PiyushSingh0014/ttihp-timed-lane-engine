@@ -20,17 +20,17 @@ from tle.model import Lane
 
 OPS = {v: k for k, v in isa.OP.items()}
 JMP_CONDS = ['always', '!x', 'x--', '!y', 'y--', 'x!=y', 'pin', '!osre', 'match', 'mismatch',
-             'crc_ok', 'stuff_err', 'edge', '!txe', '!pin']
+             'crc_ok', 'stuff_err', 'edge', '!txe', '!pin', 'fixed']
 WAIT_SRC = ['pin', 'gpio', 'evt', 'edge']
 IN_SRC = ['pins', 'x', 'y', 'null', 'dec', 'time', 'isr', 'osr']
 OUT_DST = ['pins', 'pindirs', 'x', 'y', 'null', 'enc', 'pc', 'isr']
 MOV_SRC = ['pins', 'x', 'y', 'null', 'time', 'crc', 'isr', 'osr']
-MOV_OP = ['none', 'invert', 'reverse']
+MOV_OP = ['none', 'invert', 'reverse', 'fix']
 MOV_DST = ['pins', 'pindirs', 'x', 'y', 'osr', 'isr', 'pc', 'crc']
 SET_DST = ['pins', 'pindirs', 'x', 'y', 'sym']
 EVT_OP = ['set', 'clr', 'wait-clr', 'wait-low']
 SYNC_MODE = ['hard', 'arm', 'soft', 'off', 'clrf', 'chain', 'nostuff', 'stuff']
-CRC_OP = ['init', 'stop', 'run', 'nop']
+CRC_OP = ['init', 'stop', 'run', 'fix']
 
 
 def all_bins():
@@ -64,6 +64,13 @@ def all_bins():
     g['nco/dpll'] = ['tick_b', 'tick_s', 'tick_m', 'bank 1 in use', 'hard sync (instr)',
                      'hard sync (armed edge)', 'soft: phase pulled back', 'soft: phase pushed on',
                      'soft: clamped to sjw', 'soft: edge outside window', 'edge timestamp']
+    g['trained decoder'] = ['decoded 0', 'decoded 1', 'sum at its limit', 'bit dropped by a hard sync',
+                            'one step per clock', 'one step per 1/64 bit']
+    g['frame repair'] = ['bit stored', 'less certain bit replaces one', 'bit not uncertain enough',
+                         'error also hits the next bit', 'stuff bit ends the pair',
+                         'bit after number 126', 'CRC already right', 'repaired: 1 bit',
+                         'repaired: 2 bits', 'repaired: 3 or 4 bits', 'no repair exists',
+                         'CRC wider than 16 bits', 'search while the program goes on']
     g['fifo'] = ['tx fifo full', 'tx fifo empty pop attempt', 'rx fifo full', 'rx push']
     return g
 
@@ -79,6 +86,8 @@ class Coverage:
 
         def cycle(lane, S, evt, timebase):
             cur = lane.snapshot()
+            x = lane.fix
+            cur['fix'] = (x.busy, x.found, x.run, x.n, max(x.d), any(x.pend), any(x.two))
             txl, rxl = len(lane.txf), len(lane.rxf)
             eff = orig(lane, S, evt, timebase)
             cov.sample(lane, cur, lane.snapshot(), S, evt, eff, txl, rxl)
@@ -139,19 +148,47 @@ class Coverage:
             h('tx chain', 'manchester 2nd half')
 
         # ---------------- RX chain ----------------
-        if cur['tick_s'] and f('rx_en'):
-            if f('rbk_en') and sv != ((cur['lout'] >> f('enc_pin')) & 1):
-                h('rx chain', 'readback mismatch')
-            if f('invert'):
+        nn = f('nn_en')
+        rx_stuffed = False
+        if cur['tick_s'] and f('rx_en') and f('rbk_en') and sv != ((cur['lout'] >> f('enc_pin')) & 1):
+            h('rx chain', 'readback mismatch')
+        if (cur['nn_v'] if nn else cur['tick_s']) and f('rx_en'):
+            if nn:
+                h('trained decoder', f"decoded {(ln.table >> (cur['nn_h'] | (cur['nn_hp'] << 3))) & 1}")
+            elif f('invert'):
                 h('rx chain', 'inverted input')
             if stuff_n and cur['stuff_on'] and cur['rx_run'] == stuff_n:
                 h('rx chain', 'stuff bit dropped')
+                rx_stuffed = True
                 if nxt['stuff_err'] and not cur['stuff_err']:
                     h('rx chain', 'stuff error flagged')
             else:
-                h('rx chain', 'nrzi bit' if f('rx_nrzi') else 'nrz bit')
+                if not nn:
+                    h('rx chain', 'nrzi bit' if f('rx_nrzi') else 'nrz bit')
                 if cur['crc_run'] and f('crc_src_rx') and not self._crc_write:
                     h('rx chain', 'crc step (rx)')
+                    self._repair_bit(ln, cur)
+
+        # ---------------- trained decoder, frame repair ----------------
+        if nn and cur['acc0'] != nxt['acc0']:
+            if abs(nxt['acc0']) == isa.ACC_MAX:
+                h('trained decoder', 'sum at its limit')
+            slow = max(f('inc0'), 1) < 1 << 18
+            h('trained decoder', 'one step per 1/64 bit' if slow else 'one step per clock')
+        if nn and cur['tick_b'] and not nxt['nn_v']:
+            h('trained decoder', 'bit dropped by a hard sync')
+        x = ln.fix
+        busy, found, _, _, _, pend, two = cur['fix']
+        if rx_stuffed and pend and not any(x.pend):
+            h('frame repair', 'stuff bit ends the pair')
+        if any(x.two) and not two:
+            h('frame repair', 'error also hits the next bit')
+        if busy and cur['delay'] == 0:
+            h('frame repair', 'search while the program goes on')
+        if busy and not x.busy:
+            k = bin(x.sel).count('1')
+            h('frame repair', 'no repair exists' if not x.found else
+              ['', 'repaired: 1 bit', 'repaired: 2 bits'][k] if k < 3 else 'repaired: 3 or 4 bits')
 
         # ---------------- NCO / DPLL ----------------
         for t in ('tick_b', 'tick_s', 'tick_m'):
@@ -181,6 +218,20 @@ class Coverage:
         if eff['rxf_push'] is not None:
             h('fifo', 'rx push')
 
+    def _repair_bit(self, ln, cur):
+        busy, _, run, n, worst, _, _ = cur['fix']
+        if not ln.fix.built or not run or busy:
+            return
+        h = self.hit
+        if (ln.f('crc_width') or 32) > 16:
+            return
+        if n > isa.FIX_MAX_POS:
+            h('frame repair', 'bit after number 126')
+        elif cur['doubt'] < ln.f('fix_thr') and cur['doubt'] < worst:
+            h('frame repair', 'bit stored' if worst == 63 else 'less certain bit replaces one')
+        else:
+            h('frame repair', 'bit not uncertain enough')
+
     def _instr(self, ln, cur, nxt, eff, op, tick, sd, a, done, txl, rxl, evt):
         f, h = ln.f, self.hit
         name = OPS.get(op, 'reserved (nop)')
@@ -206,7 +257,7 @@ class Coverage:
         if name == 'JMP':
             cond, target = (a >> 5) & 0xF, a & 0x1F
             fall = f('wrap_bottom') if cur['pc'] == f('wrap_top') else (cur['pc'] + 1) & 31
-            if done and cond < 15 and target != fall:
+            if done and target != fall:
                 if nxt['pc'] == target:
                     h('jmp', f'{JMP_CONDS[cond]} taken')
                 elif cond:
@@ -261,8 +312,7 @@ class Coverage:
         elif name == 'MOV' and done:
             dst, mop, src = (a >> 5) & 7, (a >> 3) & 3, a & 7
             h('mov', f'mov src {MOV_SRC[src]}')
-            if mop < 3:
-                h('mov', f'mov op {MOV_OP[mop]}')
+            h('mov', f'mov op {MOV_OP[mop]}')
             h('mov', f'mov dst {MOV_DST[dst]}')
             if dst == 7:
                 self._crc_write = True
@@ -288,6 +338,11 @@ class Coverage:
                 h('nco/dpll', 'hard sync (instr)')
         elif done and name == 'CRC':
             h('sync/crc/cmp/add/cfg', f'crc {CRC_OP[a & 3]}')
+            if a & 3 == 3 and ln.fix.built:
+                if (ln.f('crc_width') or 32) > 16:
+                    h('frame repair', 'CRC wider than 16 bits')
+                elif ln.fix.found and not ln.fix.sel:
+                    h('frame repair', 'CRC already right')
             self._crc_write = (a & 3) == 0
         elif done and name == 'CMP':
             h('sync/crc/cmp/add/cfg', f'cmp {a & 1} {"match" if nxt["match"] else "no match"}')

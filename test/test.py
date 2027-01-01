@@ -75,6 +75,8 @@ async def spi_read(dut, pins, addr, n=1):
 
 async def load(dut, pins, *names):
     """Assemble and load example programs, merging their pad routes, then start the lanes."""
+    for lane in range(isa.N_LANES):           # latches: unknown in simulation until written
+        await spi_write(dut, pins, isa.wmem_addr(lane, 0), *[0] * isa.WMEM_WORDS)
     pad = {}
     mask = 0
     for nm in names:
@@ -171,3 +173,33 @@ async def test_uart_loopback(dut):
     for _ in data:
         got.append((await spi_read(dut, pins, isa.lane_addr(1, isa.L_RXF)))[0] >> 24)
     assert got == data
+
+
+@cocotb.test()
+async def test_can_frame_repair(dut):
+    """A CAN frame with two damaged bits: the trained decoder in lane 0 reads both wrong, and
+    frame repair finds them from the CRC (examples/can_rx_repair.tla, 60 clocks per bit)."""
+    frame = '000010100101000000110000100100011111011100'        # SOF to the end of the CRC
+    line = '00001010010100000101100001001000111110011100'       # the same with stuff bits
+    damaged = {40: 38, 41: 39}                                  # position in line: in frame
+    pins = await reset(dut)
+    pins.extra = 1
+    pins.apply()
+    await load(dut, pins, 'can_rx_repair.tla')
+    await ClockCycles(dut.clk, 200)
+    for i, bit in enumerate(line):
+        for length, flip in ((25, 0), (27, i in damaged), (8, 0)):
+            pins.extra = int(bit) ^ flip
+            pins.apply()
+            await ClockCycles(dut.clk, length)
+    pins.extra = 1
+    pins.apply()
+    await ClockCycles(dut.clk, 100)
+    evt = (await spi_read(dut, pins, isa.G_EVT))[0]
+    assert evt & 0x10, f'no frame received, EVT = {evt:#x}'
+    head, rest, fix = [(await spi_read(dut, pins, isa.lane_addr(0, isa.L_RXF)))[0] for _ in range(3)]
+    got = f'{head:015b}{rest:027b}'
+    wrong = [i for i in range(len(frame)) if got[i] != frame[i]]
+    assert wrong == sorted(damaged.values()), f'decoder errors at {wrong}'
+    fixed = sorted(b for b in fix.to_bytes(4, 'little') if b != 0xFF)
+    assert fixed == wrong, f'repair word {fix:#010x}'

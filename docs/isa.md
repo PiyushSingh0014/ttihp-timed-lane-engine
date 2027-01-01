@@ -83,11 +83,11 @@ enable bit) and `side_opt`, as in RP2040 PIO. Delay counts clock cycles after co
 | 2 | `in src, n` | src[7:5], n[4:0] (0 = 32) | shift `n` bits into ISR. `dec` takes the next decoded RX-chain bit (n = 1, stalls until one is ready). Autopush at threshold; stalls if the RX FIFO is full. |
 | 3 | `out dst, n` | dst[7:5], n[4:0] | shift `n` bits out of OSR (autopull at threshold, stalls if the TX FIFO is empty). `enc` sends 1 bit through the TX chain (section 5). |
 | 4 | `push`/`pull` `[iffull/ifempty] [block/noblock]` | dir[7], if[6], block[5] | as PIO. `pull noblock` on an empty FIFO copies X to OSR. |
-| 5 | `mov dst, [!/::]src` | dst[7:5], op[4:3], src[2:0] | copy with optional invert or bit-reverse |
+| 5 | `mov dst, [!/::]src` | dst[7:5], op[4:3], src[2:0] | copy with optional invert (op 1) or bit-reverse (op 2). `mov dst, fix` is op 3: the repair word (section 5) |
 | 6 | `set dst, imm8` | dst[10:8], imm[7:0] | `pins`, `pindirs`, `x`, `y`, or `sym` (raw line symbol, section 5) |
 | 7 | `evt op k` | op[4:3], k[2:0] | `set`, `clr`, `wait1` (wait for 1, then clear it), `wait0` |
 | 8 | `sync mode` | mode[2:0] | `hard` (phase := preset), `arm` (hard-sync on next qualifying edge), `soft` / `off` (DPLL tracking on/off; `off` also disarms), `clrf` (clear sticky flags), `chain` (reset coding-chain state), `nostuff`, `stuff` |
-| 9 | `crc op` | op[1:0] | `init` (load all-0/all-1 and run), `hold`, `run` |
+| 9 | `crc op` | op[1:0] | `init` (load all-0/all-1 and run), `hold`, `run`, `fix` (look for a frame repair, section 5) |
 | 10 | `cmp m` | m[0] | `match := ((window ^ value_m) & mask_m) == 0`; window is the 16 most recently shifted ISR bits |
 | 11 | `add x/y, imm` | dst[8], imm[7:0] signed | |
 | 12 | `cfg b` | bank[0] | select NCO bank (rate and sample point), e.g. for CAN-FD data phase |
@@ -97,7 +97,8 @@ enable bit) and `side_opt`, as in RP2040 PIO. Delay counts clock cycles after co
 
 **JMP conditions:** 0 always, 1 `!x`, 2 `x--`, 3 `!y`, 4 `y--`, 5 `x!=y`, 6 `pin` (tap
 `jmp_tap`), 7 `!osre`, 8 `match`, 9 `mismatch`, 10 `crc_ok`, 11 `stuff_err`, 12 `edge`,
-13 `!txe` (TX FIFO not empty), 14 `!pin`, 15 never.
+13 `!txe` (TX FIFO not empty), 14 `!pin`, 15 `fixed` (the CRC
+was right or a repair was found; never true in a lane without the repair unit).
 
 **Sources and destinations:**
 
@@ -147,6 +148,40 @@ RX data bits (`crc_src`). `crc_ok` compares the raw register with `crc_res`. `mo
 returns the register XORed with all-ones if `crc_xor_ones`. Covers parity (`x+1`), CRC-5/16
 (USB), CRC-15 (CAN), CRC-8, CRC-16-CCITT and CRC-32.
 
+### Trained decoder
+
+With `nn_en` set, received bits come from three small neurons and a table instead of one sample. The weights and
+the table are trained on a PC with `python -m tle.train`, which also proves how much noise they withstand.
+
+- **Neuron:** a signed 10-bit sum, kept within ±511. Once in each 1/64 of a bit, or on every clock if a bit has fewer than
+  64, it adds a signed 4-bit weight if the sync tap is high and subtracts it if the tap is low. There are 16 weights, one
+  for each 1/16 of the bit (`phase[23:20]`). The first clock of a bit starts a new sum.
+- **Decision:** at each `@b` tick the signs of the three sums (1 if the sum is 0 or more) become `h`, and the signs of the
+  bit before become `hp`. One clock later the bit is `table[{hp, h}]`. It then goes through the destuffer and the CRC
+  like any received bit and is taken with `in dec, 1`. So a bit arrives just after its end, not at `@s`.
+- **Certainty:** `|sum 0| >> 3` of the bit (0 to 63), called its `doubt`, is used by the frame repair. Small means uncertain.
+- A hard sync drops the bit in progress. `rx_nrzi` and `invert` have no effect on these bits, because the table has learned
+  the line code. The readback comparator still uses `@s`.
+
+### Frame repair (lane 0 only)
+
+From `crc init` to `crc fix`, the repair unit counts the received bits that enter the CRC (the first is number 0) and remembers
+the four with the smallest `doubt`, if it is below `fix_thr`. For each one it also tracks what the CRC would differ by if that bit were wrong.
+
+`crc fix` compares the CRC with `crc_res`. If they agree, `fixed` becomes true at once. If not, the unit tries all 15
+combinations of the four bits, one per clock, and stops at the first one that makes the CRC right. That takes at most 16
+clocks, so write `crc fix [16]`. Then `jmp fixed` tests the result, and `mov dst, fix` reads the repair word:
+
+| Byte `i` of the repair word | Meaning |
+|---|---|
+| `0xFF` | candidate `i` needs no change |
+| [6:0] | number of the wrong bit |
+| [7] | the next data bit is wrong too (only with `fix_pair`) |
+
+The host flips those bits ([`hostlib.repair`](../model/tle/hostlib.py)). `fix_pair` is for NRZI, where one wrong level
+spoils two bits. Limits: CRCs up to 16 bits, and bits after number 126 are never repaired. A repair makes the CRC right, so it is very
+likely, but not certainly, what was sent. Programs must not acknowledge a repaired frame.
+
 ## 6. NCO, DPLL, taps and edges
 
 - **Qualifying edge:** a transition of the sync tap (`sync_tap`) in the direction(s) selected
@@ -194,8 +229,9 @@ synchroniser; writes work up to about clk/6.
 | `0x08`-`0x0B` | PADCFG: four pad routes per word, pad `4n+i` in byte `i` |
 | `0x40 + 0x20*L` | lane `L` registers (below) |
 | `0x100 + 0x20*L + i` | lane `L` IMEM word `i` (write only) |
+| `0x180 + 0x20*L + i` | lane `L` trained decoder word `i`, 0-7 (write only). Words `2n` and `2n+1`: weights of neuron `n`, 4 bits each, slot 0 in the lowest bits. Words 6 and 7: the table, entry 0 in bit 0 of word 6 |
 
-IMEM is a latch array and is not cleared by reset: load a lane's program before enabling it.
+IMEM and the decoder words are latch arrays and are not cleared by reset: load them before enabling the lane.
 
 ### Lane registers
 
@@ -230,7 +266,10 @@ Offsets from `0x40 + 0x20*L`. Configuration registers read back what was written
 |  | [23:16] | `hs_preset` | phase after a hard sync, 1/256 bit |
 | `0x07` DPLL | [7:0] | `sjw` | largest soft correction, 1/256 bit |
 |  | [15:8] | `window` | largest phase error that is corrected, 1/256 bit |
-| `0x08` CHAIN | [1] | `rx_en` | turn on the RX chain |
+|  | [21:16] | `fix_thr` | frame repair: only bits with a smaller `doubt` are candidates; 0 = none |
+|  | [22] | `fix_pair` | frame repair: a wrong decision also spoils the next bit (NRZI) |
+| `0x08` CHAIN | [0] | `nn_en` | received bits come from the trained decoder |
+|  | [1] | `rx_en` | turn on the RX chain |
 |  | [3:2] | `tx_code` | 0 NRZ, 1 NRZI, 2 Manchester |
 |  | [4] | `rx_nrzi` | 0 NRZ, 1 NRZI |
 |  | [5] | `invert` | invert the line level, TX and RX |
@@ -257,7 +296,7 @@ Offsets from `0x40 + 0x20*L`. Configuration registers read back what was written
 | `0x10` TXF | write | push one word to the TX FIFO; dropped if it is full |
 | `0x11` RXF | read | head of the RX FIFO, removed when its last bit has been read; 0 when empty |
 | `0x12` FSTAT | read | [2:0] words in the TX FIFO, [6:4] words in the RX FIFO, 0-4 each |
-| `0x13` PCFLAGS | read | [4:0] `PC`, [8] `mismatch`, [9] `stuff_err`, [10] `edge`, [11] `match`, [12] `crc_ok`, [13] armed, [14] NCO bank, [15] CRC running, [16] soft sync on, [17] hard sync armed |
+| `0x13` PCFLAGS | read | [4:0] `PC`, [8] `mismatch`, [9] `stuff_err`, [10] `edge`, [11] `match`, [12] `crc_ok`, [13] armed, [14] NCO bank, [15] CRC running, [16] soft sync on, [17] hard sync armed, [18] `fixed` |
 | `0x14` XY | read | [15:0] X, [31:16] Y |
 | `0x15` ISR, `0x16` OSR, `0x17` CRC | read | the raw registers |
 | `0x18` TSTAMP | read | [23:0] timebase at the last qualifying edge |
@@ -289,3 +328,5 @@ language, all directives and worked examples are in the [assembler guide](assemb
 - `WAIT` on a global-time compare and the per-pad 0-3 cycle input delay were left out of v1.
 - `sync` gained `clrf`, `chain`, `nostuff` and `stuff`; CRC init and final XOR are all-zeros or
   all-ones (other init values via `mov crc, x`).
+- January 2027: the trained decoder and frame repair were added in encodings that were unused. Programs
+  assembled before that behave exactly as they did.

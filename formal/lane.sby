@@ -28,15 +28,17 @@ crc:   smtbmc z3
 cover: smtbmc z3
 
 [script]
-fifo:  read_verilog -formal -DTLE_FLOP_IMEM -DFV_FIFO tle_lane.v
-stuff: read_verilog -formal -DTLE_FLOP_IMEM -DFV_STUFF tle_lane.v
-crc:   read_verilog -formal -DTLE_FLOP_IMEM -DFV_CRC tle_lane.v
-cover: read_verilog -formal -DTLE_FLOP_IMEM -DFV_FIFO -DFV_STUFF -DFV_CRC -DFV_COVER tle_lane.v
+fifo:  read_verilog -formal -DTLE_FLOP_IMEM -DFV_FIFO tle_lane.v tle_neural.v tle_repair.v
+stuff: read_verilog -formal -DTLE_FLOP_IMEM -DFV_STUFF tle_lane.v tle_neural.v tle_repair.v
+crc:   read_verilog -formal -DTLE_FLOP_IMEM -DFV_CRC tle_lane.v tle_neural.v tle_repair.v
+cover: read_verilog -formal -DTLE_FLOP_IMEM -DFV_FIFO -DFV_STUFF -DFV_CRC -DFV_COVER tle_lane.v tle_neural.v tle_repair.v
 prep -top tle_lane
 async2sync
 
 [files]
 ../src/tle_lane.v
+../src/tle_neural.v
+../src/tle_repair.v
 ../src/tle_isa.vh
 ../src/tle_lane_fields.vh
 tle_lane_props.vh

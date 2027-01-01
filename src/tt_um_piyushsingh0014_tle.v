@@ -102,6 +102,7 @@ module tt_um_piyushsingh0014_tle (
   wire [1:0]  lane_idx = bus_addr[6:5] ^ 2'b10;           // 0x40->0, 0x60->1, 0x80->2, 0xA0->3
   wire [4:0]  lane_off = bus_addr[4:0];
   wire        in_imem  = (bus_addr[15:7] == 9'b0000_0001_0);
+  wire        in_wmem  = (bus_addr[15:7] == 9'b0000_0001_1) & (bus_addr[4:3] == 2'd0);
   wire        is_port  = in_lanes & (lane_off == `TLE_L_TXF | lane_off == `TLE_L_RXF);
   wire [15:0] addr_inc = is_port ? bus_addr : bus_addr + 16'd1;
 
@@ -210,7 +211,7 @@ module tt_um_piyushsingh0014_tle (
     for (gl = 0; gl < 4; gl = gl + 1) begin : g_lane
      if (gl < `TLE_N_LANES) begin : g_on
       wire sel = in_lanes & (lane_idx == gl);
-      tle_lane u_lane (
+      tle_lane #(.HAS_REPAIR(gl == 0)) u_lane (
           .clk       (clk),
           .rst_n     (rst_ni),
           .run       (lane_en[gl] | step_q[gl]),
@@ -222,8 +223,9 @@ module tt_um_piyushsingh0014_tle (
           .rxf_ne    (rxf_ne[gl]),
           .rdata     (lane_rdata[gl]),
           .imem_we   (bus_we & in_imem & (bus_addr[6:5] == gl)),
+          .wmem_we   (bus_we & in_wmem & (bus_addr[6:5] == gl)),
           .imem_waddr(bus_addr[4:0]),
-          .imem_wdata(bus_wdata[23:0]),
+          .imem_wdata(bus_wdata),
           .srcv      (srcv),
           .evt       (evt),
           .timebase  (timebase),
