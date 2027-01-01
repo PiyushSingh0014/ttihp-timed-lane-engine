@@ -17,9 +17,9 @@ transmitter is 10.
 
 ![Block diagram of the chip](docs/img/chip.svg)
 
-**Status (1 January 2027).** The RTL with the trained decoder and frame repair passes all simulation tests and formal proofs. It has
-not been laid out yet. The version before it (28 December) passed the gate-level tests and the Tiny Tapeout precheck, with
-timing met at 60 MHz in typical conditions and at about 55 MHz in the hot, low-voltage worst case. Nothing has run on hardware yet.
+**Status (1 January 2027).** The design with the trained decoder and frame repair passes all simulation tests and formal proofs. Its layout
+passes the gate-level tests and the Tiny Tapeout precheck, with timing met at 60 MHz in typical conditions and at about 50 MHz in the
+hot, low-voltage worst case. Nothing has run on hardware yet.
 
 ## Documentation
 

@@ -28,14 +28,13 @@ formally. The final layout is then checked by the Tiny Tapeout flow.
 | Planted bugs | 9 deliberate RTL bugs that the proofs must notice | 9 of 9 caught | `formal/run_formal.py` |
 | Functional coverage | 198 behaviours, measured on the lockstep stimulus | 198 (100%) | [`coverage.md`](coverage.md) |
 | Pin-level, RTL | Host port, UART and the repair of a damaged CAN frame through the chip's pins, cocotb | 4 of 4 | `test/` |
-| Pin-level, gates | The same tests on the netlist after place and route | 3 of 3 before the trained decoder; not yet run with it | `gl_test` job |
+| Pin-level, gates | The same tests on the netlist after place and route | 4 of 4 | `gl_test` job |
 | Layout | Precheck with IHP's KLayout DRC deck, LVS, antenna, hold timing | pass | `gds` and `precheck` jobs, [`area.md`](area.md) |
 
 The simulation suite is 187 pytest tests and 4 cocotb tests. The trained decoder and frame repair were added on
-1 January 2027. Simulation, proofs, coverage and golden waveforms were run again with them. **The gate-level and layout
-results are from before that**, from the build of `main` at `4c06112`
-([run 52264480622](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine/actions/runs/52264480622),
-28 December 2026).
+1 January 2027, and everything was run again with them. The gate-level and layout results are from the build of commit `baa7a44`
+([run 53133799682](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine/actions/runs/53133799682),
+1 January 2027).
 
 ## 2. Bugs found
 
@@ -201,8 +200,7 @@ checks run inside the flow and report no errors.
   on a board, and the host library has not run on an RP2350.
 - **Real devices.** The bus partners are models written from specifications. A real USB hub or CAN network may do things
   they do not. USB is checked at packet level; there is no enumeration.
-- **Timing at the slow corner.** 60 MHz is not met at 1.08 V and 125 °C. The limit there is about 55 MHz.
-- **The layout with the trained decoder.** The first build with it has not been run yet.
+- **Timing at the slow corner.** 60 MHz is not met at 1.08 V and 125 °C. The limit there is about 50 MHz.
 - **Gate-level depth.** The gate-level tests cover the host port, UART and one CAN frame, not every protocol.
 - **Training.** The proof covers a line code as it was described or recorded, with a correct bit clock. It says nothing about a signal
   that looks different. `test_neural.py` runs the limit together with the real clock recovery for four codes only.

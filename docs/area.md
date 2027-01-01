@@ -1,37 +1,37 @@
 # Area and timing report
 
-**Verdict: the three-lane engine places, routes and meets timing at 60 MHz in the typical
-corner on the Tiny Tapeout IHP 8x4 slot, and passes the Tiny Tapeout precheck and the
-gate-level test. In the worst case, hot and at low voltage, it is good to about 55 MHz.** The LibreLane flow
-completes with zero LVS and antenna errors and no hold violations in any corner. Cells cover 51% of the core (37.4% before place and route). Four
-lanes did not route (section 4).
+**Verdict: the three-lane engine with a trained decoder in every lane and frame repair in lane 0 places, routes and
+meets timing at 60 MHz in the typical corner on the Tiny Tapeout IHP 8x4 slot, and passes the Tiny Tapeout precheck and
+the gate-level test. In the worst case, hot and at low voltage, it is good to about 50 MHz.** The LibreLane flow
+completes with zero routing, LVS and antenna errors and no hold violations in any corner. Cells cover 60% of the core
+(44.0% before place and route). Four lanes did not route (section 4).
 
-**These results are from before the trained decoder and frame repair were added** (1 January 2027). Before place and route, those two raise the
-cells from 38.1% to 44.0% of the core (section 5). The first build with them has not been run.
-
-The numbers in sections 1 and 2 are from the build of `main` at commit `4c06112`, GitHub Actions
+The numbers in sections 1 and 2 are from the build of commit `baa7a44`, GitHub Actions
+[run 53133799682](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine/actions/runs/53133799682)
+(1 January 2027, LibreLane 3.1.0, `ttihp27a` action). Its gds, precheck, gl_test and viewer jobs all passed. The
+column "before" is the chip without the decoder and frame repair, `main` at `4c06112`,
 [run 52264480622](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine/actions/runs/52264480622)
-(28 December 2026, LibreLane 3.1.0, `ttihp27a` action). Its gds, precheck, gl_test and viewer jobs all passed. This is
-the final design unless the RTL changes. Synthesis estimates from before place and route are in
-section 5 and come from `python3 synth/area.py`.
+(28 December 2026). Synthesis estimates from before place and route are in section 5 and come from
+`python3 synth/area.py`.
 
 ## 1. Final design
 
-| Item | Value |
-|---|---|
-| Core area (8x4 tiles, template margins) | 1718.40 x 703.08 um = 1,208,173 um2 |
-| Synthesised cells (Yosys, `AREA 0`) | 27,017 cells, 451,475 um2 (37.4% of core) |
-| Utilisation at global placement | 41.2% (target density 50%) |
-| Standard cells after place and route | 37,905 cells, 616,103 um2 (51.0% of core) |
-| - sequential (5,239: flip-flops and the 2,112 IMEM latches) | 218,341 um2 |
-| - logic, inverters and antenna cells | 233,660 um2 |
-| - timing repair buffers (9,959) | 123,820 um2 |
-| - clock tree buffers and inverters (1,213) and IMEM row clock gates (96) | 40,282 um2 |
-| Routed wire length | 2.93 m |
-| Global routing usage, Metal2 / Metal3 / Metal4 | 69% / 78% / 27% |
+| Item | Value | Before |
+|---|---|---|
+| Core area (8x4 tiles, template margins) | 1718.40 x 703.08 um = 1,208,173 um2 | the same |
+| Synthesised cells (Yosys, `AREA 0`) | 522,844 um2 (43.3% of core) | 451,475 um2 (37.4%) |
+| Utilisation at global placement | 47.3% (target density 55%) | 41.2% (target 50%) |
+| Standard cells after place and route | 44,525 cells, 728,743 um2 (60.3% of core) | 37,905 cells, 616,103 um2 (51.0%) |
+| - sequential (6,363: flip-flops and 2,880 latches) | 259,468 um2 | 218,341 um2 |
+| - logic, inverters and antenna cells | 264,879 um2 | 233,660 um2 |
+| - timing repair buffers | 12,172 cells, 152,762 um2 | 9,959 cells, 123,820 um2 |
+| - clock tree buffers and inverters, and clock gates of the latch rows (120, before 96) | 51,634 um2 | 40,282 um2 |
+| Routed wire length | 3.34 m | 2.93 m |
+| Global routing usage, Metal2 / Metal3 / Metal4 | 79% / 86% / 38% | 69% / 78% / 27% |
 
 Signal routing on this slot uses only Metal2 (vertical), Metal3 (horizontal) and Metal4
-(vertical), so Metal3 is the only horizontal layer and it is the one that fills up.
+(vertical), so Metal3 is the only horizontal layer and it is the one that fills up. Four lanes failed to route with it at
+97%, so at 86% there is little room for more blocks.
 
 ## 2. Timing
 
@@ -43,52 +43,52 @@ slew and capacitance are reported as warnings.
 
 | Corner | Setup worst slack | Setup failing endpoints | Clock limit (about) | Hold worst slack |
 |---|---:|---:|---:|---:|
-| Typical, 1.20 V, 25 C | +5.07 ns | 0 | 86 MHz | +0.29 ns |
-| Slow, 1.08 V, 125 C | -1.66 ns | 377 | 55 MHz | +0.77 ns |
-| Fast, 1.32 V, -40 C | +9.00 ns | 0 | 130 MHz | +0.03 ns |
+| Typical, 1.20 V, 25 C | +4.01 ns | 0 | 79 MHz | +0.37 ns |
+| Slow, 1.08 V, 125 C | -3.45 ns | 648 | 50 MHz | +0.84 ns |
+| Fast, 1.32 V, -40 C | +8.37 ns | 0 | 120 MHz | +0.10 ns |
 
 At room temperature and nominal supply the chip should run at the demo board's 60 MHz with
-about 44% margin. A hot, low-voltage worst case is good to about 55 MHz, so 60 MHz is **not guaranteed**
-there. This was accepted on 28 December 2026: the demo board runs near room temperature, and a host that needs
-the full range can run the chip at 50 MHz and assemble its programs with `--clock 50000000`.
+about 30% margin. A hot, low-voltage worst case is good to about 50 MHz, so 60 MHz is **not guaranteed**
+there. Before the decoder and frame repair the two limits were 86 and 55 MHz. The demo board runs near room
+temperature. A host that needs the full range can run the chip at 48 MHz and assemble its programs with
+`--clock 48000000`.
 
 ### Slew and capacitance warnings
 
-The final build has pins outside the cell library's limits for slew (how fast a signal changes) and load:
+The build has pins outside the cell library's limits for slew (how fast a signal changes) and load:
 
 | Check | Limit | Typical | Slow | Fast |
 |---|---:|---:|---:|---:|
-| Pins over the slew limit | 2.51 ns | 75, worst 3.70 ns | 331, worst 5.70 ns | 6 |
-| Outputs over the load limit | 0.30 pF | 47 | 45 | 47, worst 0.48 pF |
-| Nets over the fanout limit | | 24 | 24 | 24 |
+| Pins over the slew limit | 2.51 ns | 63, worst 5.27 ns | 281, worst 8.06 ns | 15, worst 3.62 ns |
+| Outputs over the load limit | 0.30 pF | 86 | 84 | 87, worst 0.52 pF |
+| Nets over the fanout limit | | 27 | 27 | 27 |
 
-The worst slew is on the wire to the output-enable register of one bidirectional pad, which crosses much of
-the chip. The delays of these nets are part of the timing numbers above, but
+The delays of these nets are part of the timing numbers above, but
 outside its limits the library is less accurate, so treat the slow-corner figure as an estimate. The flow and the
 Tiny Tapeout precheck accept these warnings. They do not break the logic: they mean slow edges on some nets.
 
 ### What limits the slow corner
 
-All 377 failing endpoints of the final build, grouped by the registers at both ends
-([`scripts/timing_groups.py`](../scripts/timing_groups.py) prints this in every build):
+The 648 failing endpoints, grouped by the registers at both ends
+([`scripts/timing_groups.py`](../scripts/timing_groups.py) prints this in every build). The groups with the worst slack are:
 
 | Path | Failing endpoints | Worst slack |
 |---|---:|---:|
-| Lane 0 output, seen as a tap by lane 2, into lane 2 | 214 | -1.63 ns |
-| Lane 1 program counter into lane 1 | 73 | -1.27 ns |
-| Lane 0 program counter into lane 0 | 71 | -0.57 ns |
-| Host address into the host read register | 5 | -1.66 ns |
-| Lane 0 output into lanes 0 and 1 | 14 | -0.64 ns |
+| Lane 0 program counter into the lane's output and output-enable registers | 16 | -3.45 ns |
+| Lane 0 receive FIFO count into the host read register | 4 | -3.38 ns |
+| Lane 0 program counter into the CRC | 32 | -2.51 ns |
+| Lane 2 program counter into the CRC | 23 | -2.38 ns |
+| Any program counter into a trained decoder | 57 | -1.18 ns |
+| Lane 0 program counter into frame repair | 1 | -0.34 ns |
 
-The five host paths have the worst slack but are harmless: the address changes on a rising SCK edge and the
-read data is taken on a falling one, at least half an SCK period, or seven clocks, later. The analysis allows them one
-clock. The other 372 are real single-clock paths inside the lanes, so relaxing the host paths alone would not
-make the corner pass.
+The decoder and frame repair are not the slowest blocks. The slow paths are the instruction logic that was there before, now
+with longer wires around it. The worst path takes about 18.6 ns from one register to the next. In it, five delay cells that the layout tool added
+against hold violations take about 3.3 ns, and one small gate that drives a long wire, with the buffer behind it, takes
+about 4.8 ns. Hold repair added 6,105 cells in all.
 
 ### Why it is slow there
 
-The full path reports of the final build could not be downloaded, so the cause was studied on an
-earlier one, run 49980222479 (`01cad75`, LibreLane 3.1.0rc1), with the same RTL and less timing repair:
+The cause was studied on the full path reports of an earlier build, run 49980222479 (`01cad75`, LibreLane 3.1.0rc1), with the same RTL and less timing repair:
 typical +2.98 ns, slow -5.23 ns. Each of its 972 failing endpoints is counted once, by its worst path.
 
 | Path starts at | Failing endpoints | Worst slack |
@@ -122,9 +122,9 @@ RTL and synthesised area:
 (Two values are after clock tree synthesis and after global routing.) Going from 3 to 4.5 ns cut
 the failing endpoints but not the worst slack, so more margin alone will not close the corner.
 
-The shared shifters are still in the final build, and are the likely cause of what remains. LibreLane 3.1.0 declares `SYNTH_SHARE_RESOURCES` but its
+The shared shifters are still in the final build. LibreLane 3.1.0 declares `SYNTH_SHARE_RESOURCES` but its
 synthesis script never reads it and always runs SHARE. Removing the merges needs an RTL rewrite
-of the shifters (same behaviour, written as explicit multiplexer stages). This is left for a later version.
+of the shifters (same behaviour, written as explicit multiplexer stages).
 
 ## 3. What it took to get here
 
@@ -143,6 +143,7 @@ of the shifters (same behaviour, written as explicit multiplexer stages). This i
 | 11 | Resizer setup margin 3 ns, hold repair always allowed (`a4cce71`) | Slow corner -5.23 -> -1.53 ns; failed on one hold endpoint (-0.09 ns) |
 | 12 | Setup margin 4.5 ns, hold margin 0.2 ns (`86c782e`) | **gds, precheck and gl_test pass** with no hold violations. gds 1 h 42 min, precheck 50 min, gl_test 3 min |
 | 13 | The same, on `main` (`4c06112`) | **All jobs pass**, same numbers. gds 2 h 52 min, precheck 58 min, gl_test 2 min |
+| 14 | Trained decoder in every lane, frame repair in lane 0, target density 50 -> 55 (`baa7a44`) | **All jobs pass.** Typical +4.01 ns, slow -3.45 ns, Metal3 86%. gds 3 h 5 min, precheck 52 min, gl_test 5 min |
 
 Run 8 step times on GitHub's 2-core runner: synthesis and placement 13 min, clock tree and
 post-CTS resizer 5 min, global routing with the two post-routing repairs 53 min, detailed
@@ -161,7 +162,7 @@ timed into the lane.
 
 Four lanes synthesise to 50.6% of the core with latch IMEM, but they do not route on three
 signal layers: Metal3 reached 97% in global routing and detailed routing failed. Three lanes
-cut wiring by about a quarter and route with Metal3 at 68-79%. The register map and the
+cut wiring by about a quarter and route with Metal3 at 68-86%. The register map and the
 encodings keep a fourth lane slot, so a later chip with more routing could add it back without
 changing programs or host code.
 
