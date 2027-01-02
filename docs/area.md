@@ -107,7 +107,8 @@ which is about half of the load here. In the finished layout of run 53133799682 
 SG13G2 use 0.17 to 0.18 fF per um. Net by net on the slowest paths, the wire load after routing is about 1.7 times the value the last repair step worked with.
 
 So the tool ends its repair with +4.4 ns in the slow corner and sign-off finds -1.92 ns. On the worst path of build `08e6654` every logic gate has the
-smallest drive strength, and some of them drive 0.2 to 0.34 pF. The setting `LAYERS_RC` in `src/config.json` can correct the estimate. It has not been built yet.
+smallest drive strength, and some of them drive 0.2 to 0.34 pF. The setting `LAYERS_RC` in
+`src/config.json` now gives the tool 0.17 fF per um. The numbers above are from before that change.
 
 ### Older study: why it was slow
 
