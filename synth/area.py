@@ -104,7 +104,6 @@ EXPERIMENTS = [
     ('lane latch: config registers write-only', ['TLE_EXP_NO_CFG_READBACK']),
     ('lane latch: no second NCO bank', ['TLE_EXP_NO_BANK1']),
     ('lane latch: one match register', ['TLE_EXP_ONE_MATCH']),
-    ('lane latch: IN/OUT shift 1 bit only (shifter cost)', ['TLE_EXP_SHIFT1']),
     ('lane latch: all three trims', ['TLE_EXP_NO_CFG_READBACK',
                                      'TLE_EXP_NO_BANK1', 'TLE_EXP_ONE_MATCH']),
 ]

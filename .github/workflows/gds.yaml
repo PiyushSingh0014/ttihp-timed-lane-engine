@@ -41,6 +41,7 @@ jobs:
               if any(s in k for s in keys):
                   print(f"{k} = {m[k]}")
           PY
+            echo "delay cells added against hold violations = $(cat runs/wokwi/final/nl/*.nl.v | grep -c ' hold[0-9]* (')"
             echo "::endgroup::"
           done
           for c in runs/wokwi/*-openroad-stapostpnr/*/; do

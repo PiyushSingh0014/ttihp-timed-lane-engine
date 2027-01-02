@@ -21,7 +21,7 @@ WS2812, NEC infrared, Joybus, Manchester, DShot600, SENT and Wiegand. Three can 
 set, assembler guide and verification report are at
 [github.com/PiyushSingh0014/ttihp-timed-lane-engine](https://github.com/PiyushSingh0014/ttihp-timed-lane-engine).
 
-The clock is 60 MHz. At the hot, low-voltage extreme (125 C, 1.08 V core) the timing limit is about 50 MHz.
+The clock is 60 MHz. At the hot, low-voltage extreme (125 C, 1.08 V core) the timing limit is about 54 MHz.
 
 ## How to test
 

@@ -232,6 +232,8 @@ synchroniser; writes work up to about clk/6.
 | `0x180 + 0x20*L + i` | lane `L` trained decoder word `i`, 0-7 (write only). Words `2n` and `2n+1`: weights of neuron `n`, 4 bits each, slot 0 in the lowest bits. Words 6 and 7: the table, entry 0 in bit 0 of word 6 |
 
 IMEM and the decoder words are latch arrays and are not cleared by reset: load them before enabling the lane.
+While a lane runs, never overwrite the IMEM word it is executing at that moment or the decoder words it is using: what
+the lane does in that clock is then undefined, and timing analysis does not check it. Other IMEM words may be rewritten.
 
 ### Lane registers
 
