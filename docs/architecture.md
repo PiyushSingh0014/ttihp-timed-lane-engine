@@ -225,5 +225,3 @@ These are real limits of this version. The first three came out of the
   acknowledge, has to use the one-sample receiver.
 - 32 instructions per lane. The CAN receiver uses all of them.
 - Host throughput, as described in section 5.
-- At 60 MHz, timing is met in the typical and fast corners but not in the slow corner (1.08 V, 125 °C), where the
-  limit is about 54 MHz. See [`area.md`](area.md#2-timing).

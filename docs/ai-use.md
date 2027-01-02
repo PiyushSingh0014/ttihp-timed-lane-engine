@@ -43,8 +43,8 @@ Some examples, because they show what the checks are for:
 - To fix the timing, Claude set a build option that the installed tool version declares but never uses. The next build's log
   showed it had no effect, and it was removed.
 - An earlier area report named the wrong critical path. Reading the full timing report corrected it.
-- An earlier area report said slew and capacitance were signed off in every corner. They are only reported, and the final
-  build has warnings, which are now listed in [`area.md`](area.md#slew-and-capacitance-warnings).
+- An earlier area report said slew and capacitance were signed off in every corner. They are only reported, and the
+  builds had warnings until the last one, which has none ([`area.md`](area.md#2-timing)).
 
 ## The blind protocol exercise
 
