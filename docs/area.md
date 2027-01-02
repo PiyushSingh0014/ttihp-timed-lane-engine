@@ -53,6 +53,8 @@ program and decoder latches (section 3).
 
 The smallest hold slack, +0.04 ns, is at a clock gate of a latch row. It remains after 0.25 ns of uncertainty and the 5% derate, so that
 path has 0.29 ns in hand before the uncertainty. Register-to-register paths are checked with 0.05 ns of uncertainty.
+Timed again outside the flow with OpenSTA, which gives the same numbers, the smallest hold slack of all paths without uncertainty is +0.22 ns.
+With twice the derate (10%) it is still +0.13 ns, and setup in the slow corner is still met (+0.55 ns).
 
 No pin is over the cell library's limits for edge time or load in any corner. Two nets are over its fanout guideline.
 
