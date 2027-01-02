@@ -18,7 +18,7 @@ transmitter is 10.
 ![Block diagram of the chip](docs/img/chip.svg)
 
 **Status (1 January 2027).** The design with the trained decoder and frame repair passes all simulation tests and formal proofs. Its layout
-passes the gate-level tests and the Tiny Tapeout precheck, with timing met at 60 MHz in typical conditions and at about 54 MHz in the
+passes the gate-level tests and the Tiny Tapeout precheck, with timing met at 60 MHz in all three corners, including the
 hot, low-voltage worst case. Nothing has run on hardware yet.
 
 ## Documentation
